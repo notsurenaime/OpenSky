@@ -11,7 +11,7 @@ Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky 
 | **Zuhause** | Spricht direkt mit Home Assistant. Licht, Steckdosen, Szenen, Rollläden, Heizung, Saugroboter. „Erledigt“ heißt es erst, wenn das Gerät es bestätigt hat. |
 | **Musik und Video** | Jeder MCP-Player kann die Aufgabe „Musik“ oder „Video“ übernehmen. |
 | **Web** | Sucht über deine eigene SearXNG-Instanz, liest Seiten und nennt die Quellen. |
-| **Apps** | Drückt Tasten und füllt Felder über die Bedienungshilfen, mit eigenem Zeiger. Deine Maus bleibt, wo sie ist. Auf Wunsch zeigt es nur, wo etwas ist. |
+| **Apps** | Drückt Tasten und füllt Felder über die Bedienungshilfen, mit eigenem Zeiger, und prüft am Element selbst, ob es geklappt hat. Braucht ein Klick die Maus, kommt sie sofort zurück. „Zeig Nummern“, dann „Klick 7“ hilft bei allem, was schwer zu benennen ist. |
 | **Mac** | Apps, Fenster, Lautstärke, Zwischenablage, Timer, Kalender, Erinnerungen, Notizen. |
 | **Alles andere** | Jeder MCP-Dienst, den du verbindest. |
 
@@ -20,7 +20,7 @@ Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky 
 - **Es wartet auf den Gedanken, nicht auf eine feste Pause.** Bei „Stell den Timer auf …“ hört es weiter zu, bei „Mach das Licht aus“ legt es los.
 - **Nachfragen ohne Rufnamen.** Nach einer Antwort entscheidet ein Modell auf deinem Mac, ob du OpenSky meinst oder jemanden im Raum.
 - **Jederzeit unterbrechen.** Sag „Stopp“, gib einen neuen Auftrag, klick oder drück zweimal Esc.
-- **Korrekturen zählen.** „Nein, fünfzehn“ ändert den Timer von eben.
+- **Korrekturen zählen.** „Nein, fünfzehn“ ändert den Timer von eben. Läuft ein Auftrag noch, braucht „Nein, das grüne“ keinen Rufnamen.
 
 ## Installieren
 

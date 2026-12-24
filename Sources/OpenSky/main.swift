@@ -20,11 +20,29 @@ if arguments.first == "--moods", arguments.count > 1 {
     }
     for (k, size) in [16, 22, 32, 44].enumerated() { c.setFillColor(CGColor(gray: 0.97, alpha: 1)); if k == 0 { c.fill(CGRect(x: 0, y: n * 2, width: 600, height: 60)) }
         LogoShape.draw(c, CGRect(x: 20 + k * 70, y: n * 2 + 8, width: size, height: size), ring: .black, dot: .black) }
+    // Numbers on controls.
+    MainActor.assumeIsolated { for (k, i) in [1, 7, 12, 48].enumerated() { let b = NumberBoard.chip(i, CGPoint(x: 330 + k * 50, y: 40), NSScreen.screens[0]); c.saveGState(); c.translateBy(x: b.frame.minX, y: b.frame.minY + 300); b.render(in: c); c.restoreGState() } }
     try NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: arguments[1])); exit(0)
 }
 
 // Only one instance, so there is only one microphone and one shortcut.
-let posing = arguments.first == "--pose"
+let posing = arguments.first == "--pose", bench = arguments.first == "--testbench", checking = arguments.first == "--check"
+if bench {
+    MainActor.assumeIsolated { let d = TestBench(); NSApplication.shared.delegate = d; withExtendedLifetime(d) { NSApplication.shared.run() } }
+    exit(0)
+}
+if checking, arguments.count > 1 {
+    // Runs only the click test and writes the result to a file.
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            let r = await ControlCheck.run()
+            try? r.map { "\($0.ok ? "ok  " : "FEHL") \($0.ms) ms  \($0.name)\($0.note.isEmpty ? "" : "  → " + $0.note)" }.joined(separator: "\n").write(toFile: arguments[1], atomically: true, encoding: .utf8)
+            exit(r.allSatisfy(\.ok) ? 0 : 1)
+        }
+        NSApplication.shared.run()
+    }
+}
 if !posing, let id = Bundle.main.bundleIdentifier, let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != .current }) {
     other.activate(); exit(0)
 }

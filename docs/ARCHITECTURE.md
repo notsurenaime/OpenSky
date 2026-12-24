@@ -21,6 +21,12 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 
 **The plan cache learns only safe sentences.** It stores plans the model made, that worked, for sentences that stand on their own. “Turn it off” is never stored. A correction within 20 seconds removes the entry.
 
+**A step counts only if its own control says so.** `Effect` compares the window before and after. A switch has to flip, a field has to hold the text, a list has to move in the right direction. A clock that ticks elsewhere proves nothing. Each step also checks that the same window is still in front.
+
+**Shortcuts are characters, not positions.** `KeyMap` asks the active keyboard layout which key produces a character, so ⌘Z works on German and French keyboards.
+
+**Noise is what never pauses.** The loudness floor is the quietest moment of the last three seconds. If noise still hides the end of a sentence, it ends once no new words arrive.
+
 **Home Assistant is mirrored.** One WebSocket keeps all states current. After a change OpenSky waits for the device to report the new state.
 
 **Animations belong to the window server.** The logo is built from Core Animation layers. The app process sleeps while it moves, and silence is not sent to the recogniser while nobody talks to OpenSky.
@@ -28,7 +34,9 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 ## Known limits
 
 - Apple's fast recogniser works in blocks of about a second. In 1 of 32 measured alignments the last short word was lost. OpenSky then asks again instead of guessing.
-- With synthetic voices, “Pixel” was recognised in 9 of 9 cases and “OpenSky” in 8 of 9. Other names can be added, but test them first with `opensky-cli voices`.
+- “OpenSky” is matched by sound, because recognisers spell it in many ways. The robotic system voices are still misheard often. “Pixel” is easier to recognise. Other names can be added, but test them first with `opensky-cli voices`.
+- In loud steady noise (speech about 12 dB louder) one of four test sentences lost its wake word. Quieter fans and hum caused no misses.
+- A correction without the wake word is judged on the Mac. With 43 test sentences, 22 of 23 corrections were accepted and 16 of 20 remarks to other people were ignored.
 - Spoken replies have an echo guard based on text. There is no acoustic echo cancellation.
 
 ## Testing
@@ -36,9 +44,11 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 ```sh
 zsh scripts/test.sh                       # offline tests
 swift run -c release opensky-cli eval 2   # spoken requests against simulated devices, needs a key
+swift run -c release opensky-cli meant correct "turn on the red light" "no, the green one"
 swift run -c release opensky-cli voices /tmp/clips fast "OpenSky" "OpenSky, turn off the light"
 OPENSKY_HOME=/tmp/sky .build/release/OpenSky --simulate clip.aiff   # whole app, recording instead of microphone
 .build/release/OpenSky --pose /tmp/shots dark                       # pictures of every state
+open -n -W dist/OpenSky.app --args --check /tmp/check.txt            # clicks and types in a real test window, needs Accessibility
 ```
 
 `OPENSKY_HOME` moves settings, plans and logs to another folder.

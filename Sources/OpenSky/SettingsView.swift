@@ -106,6 +106,7 @@ private struct SetupPage: View {
                 StatusRow(title: L("Apps bedienen", "Control apps"), detail: L("Mit „Bedienungshilfen“ kann OpenSky Tasten und Felder in Apps benutzen. Senden, Löschen und Kaufen fragt es immer nach.", "With Accessibility, OpenSky can use buttons and fields in apps. It always asks before sending, deleting or buying."), light: Permissions.control ? .good : .off) {
                     if !Permissions.control { Button(L("Erlauben", "Allow")) { Permissions.askControl() } }
                 }
+                if Permissions.control { ControlCheckRow() }
                 StatusRow(title: "Home Assistant", detail: home == .ready ? L("Direkt verbunden", "Connected directly") : L("Licht, Steckdosen und Szenen ohne Umweg steuern", "Control lights, switches and scenes directly"), light: home == .ready ? .good : .off) {
                     if home != .ready { Button(L("Verbinden", "Connect")) { go(.connections) } }
                 }

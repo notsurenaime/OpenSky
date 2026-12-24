@@ -109,7 +109,11 @@ actor FakeDesktop: Desktop {
     var react: @Sendable (ScreenTool.Step, inout UISnapshot) -> Void
     init(_ s: UISnapshot, _ react: @escaping @Sendable (ScreenTool.Step, inout UISnapshot) -> Void = { _, _ in }) { shot = s; self.react = react }
     func front() -> FrontApp { app }
-    func snapshot(_ a: FrontApp) -> UISnapshot { shot }
+    func snapshot(_ a: FrontApp) -> UISnapshot { looks += 1; onLook(looks, &shot); return shot }
+    func window(_ a: FrontApp) -> Int { shot.place }
+    /// Runs before every look, for clocks and people who switch windows.
+    var looks = 0, onLook: @Sendable (Int, inout UISnapshot) -> Void = { _, _ in }
+    func watch(_ f: @escaping @Sendable (Int, inout UISnapshot) -> Void) { onLook = f }
     func perform(_ s: ScreenTool.Step, on n: UINode?) -> Bool { log.append(s); react(s, &shot); return true }
     func rename(_ s: String) { app = FrontApp(name: s, pid: 7) }
     func edit(_ f: @Sendable (inout UISnapshot) -> Void) { f(&shot) }

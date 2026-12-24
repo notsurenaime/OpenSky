@@ -55,6 +55,8 @@ final class Listener: @unchecked Sendable {
     /// When the person was last heard speaking.
     var lastVoice: Date { clock.withLock { _voice } }
     private var gather: AVAudioPCMBuffer?
+    /// Set while a recording takes the place of the microphone. Only then is every word written to the journal.
+    private var simulated = false
 
     func start(hints: [String]) {
         queue.async { [self] in
@@ -146,7 +148,9 @@ final class Listener: @unchecked Sendable {
     private func take(_ e: Ear.Event, _ g: Int, _ hints: [String]) {
         guard g == generation else { return }
         switch e {
-        case .heard(let h): deliver(taker.hear(h.text, final: h.final, start: h.start, end: h.end))
+        case .heard(let h):
+            if simulated { Trace.dialog("raw", ["text": .string(h.text), "final": .bool(h.final), "start": .double(h.start), "end": .double(h.end), "mode": .string("\(taker.mode)"), "at": .double(position)]) }
+            deliver(taker.hear(h.text, final: h.final, start: h.start, end: h.end))
         case .loudness(let level, let silence, let p):
             position = p
             if silence == 0 { clock.withLock { _voice = Date() } }
@@ -166,7 +170,7 @@ final class Listener: @unchecked Sendable {
     /// Feeds a recording instead of the microphone. Used by the automated interface tests.
     func simulate(_ path: String, hints: [String]) {
         queue.async { [self] in
-            generation += 1; let g = generation; tearDown()
+            generation += 1; let g = generation; tearDown(); simulated = true
             Task {
                 guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else { return }
                 let f = file.processingFormat, ear = self.makeEar(g, hints), n = AVAudioFrameCount(f.sampleRate * 0.03)

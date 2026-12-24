@@ -340,7 +340,7 @@ final class Sockets: @unchecked Sendable { private var s: [FakeHome]; private le
         let d = FakeDesktop(Self.page()), t = ScreenTool(d)
         _ = try await t.run(["action": "look"], ToolContext())
         let r = try await t.run(["action": "act", "steps": [["do": "press", "id": 2]], "last": true], ToolContext())
-        #expect(!r.final && r.text.contains("nothing visible changed"))
+        #expect(!r.final && r.text.contains("nothing visible changed") && r.text.contains("not confirmed"))
     }
     @Test func riskyTargetsNeedAYes() async throws {
         let d = FakeDesktop(Self.page()), t = ScreenTool(d)

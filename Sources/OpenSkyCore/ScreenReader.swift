@@ -9,12 +9,30 @@ struct Element: @unchecked Sendable { let ax: AXUIElement }
 public actor ScreenReader {
     private var refs: [Int: Element] = [:]
     private var prepared: Set<pid_t> = []
+    private var windows: [(AXUIElement, Int)] = [], counted = 0
     public init() {}
     public static var trusted: Bool { AXIsProcessTrusted() }
 
     private func attribute<T>(_ e: AXUIElement, _ name: String) -> T? {
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v as? T : nil
+    }
+    /// A number that stays the same for as long as a window exists.
+    private func number(_ w: AXUIElement) -> Int {
+        if let k = windows.first(where: { CFEqual($0.0, w) }) { return k.1 }
+        counted += 1
+        if windows.count > 80 { windows.removeFirst(40) }
+        windows.append((w, counted))
+        return counted
+    }
+    private func focusedWindow(_ root: AXUIElement) -> AXUIElement? {
+        attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute) ?? (attribute(root, kAXWindowsAttribute) as [AXUIElement]?)?.first
+    }
+    /// The window that would receive input now, or 0 if there is none.
+    func window(pid: pid_t) -> Int {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.4)
+        return focusedWindow(root).map(number) ?? 0
     }
     private static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute,
                                 kAXSizeAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXChildrenAttribute, kAXSelectedAttribute, "AXPlaceholderValue", kAXHelpAttribute, "AXVisibleChildren", kAXTitleUIElementAttribute] as [String]
@@ -50,7 +68,7 @@ public actor ScreenReader {
             // Chromium and Electron build their tree only when asked.
             AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         }
-        guard let window: AXUIElement = attribute(root, kAXFocusedWindowAttribute) ?? attribute(root, kAXMainWindowAttribute) ?? (attribute(root, kAXWindowsAttribute) as [AXUIElement]?)?.first else {
+        guard let window = focusedWindow(root) else {
             throw SkyError(L("\(app) hat gerade kein offenes Fenster.", "\(app) has no open window."))
         }
         refs = [:]
@@ -70,6 +88,8 @@ public actor ScreenReader {
             if frame.width > 0, frame.height > 0 {
                 if ["AXScrollArea", "AXWebArea", "AXWindow", "AXSheet"].contains(r) { area = r == "AXWebArea" ? clip : clip.intersection(frame); if area.isNull { continue } }
             }
+            // An open menu may reach beyond its window.
+            if r == "AXMenu" { area = .zero }
             let inPage = page || r == "AXWebArea"
             if r == "AXWebArea", url.isEmpty { url = (attribute(e, "AXURL") as URL?)?.absoluteString ?? "" }
             var leaf = false
@@ -108,11 +128,11 @@ public actor ScreenReader {
                     leaf = ["button", "link", "text", "menu", "tab", "checkbox", "radio", "switch"].contains(role) && !(role == "link" && label.isEmpty)
                 }
             }
-            if leaf || depth > 60 { continue }
+            if leaf && !["AXPopUpButton", "AXMenuButton"].contains(r) || depth > 60 { continue }
             let kids = (v[13] as? [AXUIElement]).flatMap { $0.isEmpty ? nil : $0 } ?? (v[9] as? [AXUIElement]) ?? []
             for k in kids.prefix(400).reversed() { stack.append((k, inPage, area, depth + 1)) }
         }
-        return UISnapshot(app: app, window: title, url: url, nodes: nodes)
+        return UISnapshot(app: app, window: title, url: url, nodes: nodes, place: number(window))
     }
     private func innerText(_ e: AXUIElement, _ depth: Int) -> String {
         guard depth < 5, let kids: [AXUIElement] = attribute(e, kAXChildrenAttribute) else { return "" }
@@ -135,8 +155,26 @@ public actor ScreenReader {
 
     // MARK: Acting
 
-    func press(_ id: Int) -> Bool { refs[id].map { AXUIElementPerformAction($0.ax, kAXPressAction as CFString) == .success } ?? false }
+    func press(_ id: Int) -> Bool {
+        // An open menu or dialog keeps the app from answering in time. The press did arrive, a second one would close it again.
+        refs[id].map { [.success, .cannotComplete].contains(AXUIElementPerformAction($0.ax, kAXPressAction as CFString)) } ?? false
+    }
     func focus(_ id: Int) -> Bool { refs[id].map { AXUIElementSetAttributeValue($0.ax, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success } ?? false }
+    /// True once typed text would really land in this field, never in whatever had the focus before.
+    func takesInput(_ id: Int, pid: pid_t) -> Bool {
+        guard let e = refs[id]?.ax, let f: AXUIElement = attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) else { return false }
+        if CFEqual(e, f) { return true }
+        // Web editors often focus an inner element.
+        var up: AXUIElement? = f
+        for _ in 0..<6 { up = up.flatMap { attribute($0, kAXParentAttribute) }; if let up, CFEqual(up, e) { return true } }
+        return false
+    }
+    /// Is this app really on top at that point? Something else may cover the control.
+    func reaches(_ p: CGPoint, pid: pid_t) -> Bool {
+        var hit: AXUIElement?, owner: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit, AXUIElementGetPid(hit, &owner) == .success else { return true }
+        return owner == pid
+    }
     func setValue(_ id: Int, _ text: String) -> Bool {
         guard let e = refs[id]?.ax else { return false }
         var ok = DarwinBoolean(false)
@@ -145,66 +183,4 @@ public actor ScreenReader {
         return (attribute(e, kAXValueAttribute) as String?) == text
     }
     func scrollIntoView(_ id: Int) { if let e = refs[id]?.ax { AXUIElementPerformAction(e, "AXScrollToVisible" as CFString) } }
-}
-
-/// Synthetic input. Only called after every check in `ScreenTool` has passed.
-enum Input {
-    static func click(_ p: CGPoint) {
-        let s = CGEventSource(stateID: .combinedSessionState)
-        for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-            let e = CGEvent(mouseEventSource: s, mouseType: t, mouseCursorPosition: p, mouseButton: .left)
-            e?.setIntegerValueField(.eventSourceUserData, value: marker)
-            if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
-            e?.post(tap: .cghidEventTap)
-            usleep(12_000)
-        }
-    }
-    static let marker: Int64 = 0x4F53
-    static func type(_ text: String) {
-        let s = CGEventSource(stateID: .combinedSessionState)
-        var units = Array(text.utf16)[...]
-        while !units.isEmpty {
-            var n = min(18, units.count)
-            if n < units.count, UTF16.isLeadSurrogate(units[units.startIndex + n - 1]) { n -= 1 }
-            let chunk = Array(units.prefix(n))
-            units = units.dropFirst(n)
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: s, virtualKey: 0, keyDown: down)
-                e?.flags = []
-                e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-                e?.setIntegerValueField(.eventSourceUserData, value: marker)
-                e?.post(tap: .cghidEventTap)
-            }
-            usleep(4_000)
-        }
-    }
-    static let codes: [String: CGKeyCode] = ["enter": 36, "return": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126,
-        "pageup": 116, "pagedown": 121, "home": 115, "end": 119, "plus": 24, "minus": 27, "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, ",": 43, "[": 33, "]": 30,
-        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46]
-    static func normalize(_ combo: String) -> String? {
-        let alias = ["command": "cmd", "control": "ctrl", "option": "alt", "return": "enter", "esc": "escape", "⌘": "cmd"]
-        let p = combo.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+").map { alias[String($0)] ?? String($0) }
-        guard let k = p.last, codes[k] != nil, p.dropLast().allSatisfy({ ["cmd", "ctrl", "alt", "shift"].contains($0) }) else { return nil }
-        return (["cmd", "ctrl", "alt", "shift"].filter { p.dropLast().contains($0) } + [k]).joined(separator: "+")
-    }
-    static func key(_ combo: String) {
-        let p = combo.split(separator: "+").map(String.init)
-        guard let k = p.last, let code = codes[k] else { return }
-        var f: CGEventFlags = []
-        for m in p.dropLast() { f.insert(m == "cmd" ? .maskCommand : m == "ctrl" ? .maskControl : m == "alt" ? .maskAlternate : .maskShift) }
-        let s = CGEventSource(stateID: .combinedSessionState)
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: s, virtualKey: code, keyDown: down)
-            e?.flags = f
-            e?.setIntegerValueField(.eventSourceUserData, value: marker)
-            e?.post(tap: .cghidEventTap)
-            usleep(8_000)
-        }
-    }
-    static func scroll(_ p: CGPoint, _ lines: Int32) {
-        let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)
-        e?.location = p
-        e?.setIntegerValueField(.eventSourceUserData, value: marker)
-        e?.post(tap: .cghidEventTap)
-    }
 }

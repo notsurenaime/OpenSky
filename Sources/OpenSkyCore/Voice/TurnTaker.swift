@@ -5,8 +5,9 @@ import Foundation
 public struct WakeWord: Sendable, Equatable {
     public static let choices = ["OpenSky", "Pixel", "Computer"]
     static let spellings: [String: [String]] = [
-        "OpenSky": ["(?:open|oben|offen|opan|oh pen|ohpen|ohne|oh|o|hopen)[\\s,-]*(?:sky|skai|scai|ski|skype|skye|skies)"],
-        "Pixel": ["(?:pixel|pixell|picksel|pixl|pixels)"],
+// By sound: o + p/b/f + n, then s + k + a bright vowel. "Oppen Sky", "Ofen Ski", "Oben ist Sky", "Hopen Skai".
+        "OpenSky": [#"(?:(?:h?o+h?[\s-]?[pbf]{1,2}[aeiu]?n{1,2}e?|ohne)(?: ist)?|oh?)[\s,-]*s(?:k|c|g|kk|ck)(?:y|i|ie|ai|ei|ey|ye|ype|ies|ys)"#, #"open[\s-]?(?:c|sie)"#],
+        "Pixel": ["pi(?:x|xx|cks|ks|ggs)[ae]?ll?s?"],
         "Computer": ["computer"],
     ]
     private let expression: NSRegularExpression
@@ -47,6 +48,9 @@ public struct TurnTaker: Sendable {
     private var settled: [String] = [], floating = ""
     private var named = false, ignoreBefore = 0.0, spokenUntil = 0.0, opened = 0.0
     private var lastText = "", anticipated = "", asked = -1.0
+    private var latest = "", latestAt = 0.0
+    /// Where the name was heard, and how many words it took.
+    private var call: (start: Double, words: Int)?
 
     public init(wake: WakeWord) { self.wake = wake }
 
@@ -58,7 +62,7 @@ public struct TurnTaker: Sendable {
     }
     private mutating func clear(_ at: Double) {
         settled = []; floating = ""; named = false; ignoreBefore = max(ignoreBefore, at)
-        lastText = ""; anticipated = ""; asked = -1; opened = at
+        lastText = ""; anticipated = ""; asked = -1; opened = at; call = nil
     }
     public var text: String { (settled + [floating]).filter { !$0.isEmpty }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -67,6 +71,8 @@ public struct TurnTaker: Sendable {
         if end <= ignoreBefore + 0.05 || (start < ignoreBefore - 0.6 && end < ignoreBefore + 0.4) { return [] }
         // Some languages deliver loose punctuation as its own segment.
         let s = Self.tidy(raw)
+        // What recognisers make of a loud fan.
+        if s.words == ["you"] { return [] }
         if s.isEmpty {
             // A final made of dots only: the running words are all there is.
             if final, mode != .asleep { if end >= spokenUntil - 0.1, floating.words.count >= 3 { settled.append(floating) }; floating = ""; spokenUntil = max(spokenUntil, end) }
@@ -81,6 +87,7 @@ public struct TurnTaker: Sendable {
             // Everything before the wake phrase belongs to someone else.
             if !named || mode == .asleep { acts.append(.wake) }
             named = true
+            call = (start, max(0, s.words.count - tail.words.count))
             let tail = best(Self.tidy(tail))
             settled = final ? [tail].filter { !$0.isEmpty } : []
             floating = final ? "" : tail
@@ -89,12 +96,28 @@ public struct TurnTaker: Sendable {
             // "Open" and "Sky" may arrive as two segments. Keep only the latest short one.
             settled = final && s.count < 12 ? [s] : []
             return []
-        } else if final { settled.append(best(s)); floating = "" } else { floating = s }
+        } else {
+            var s = s
+            // The final wording may lose the name: "Oben Ski, spiel Musik" becomes "Oben ist kalt, spiel Musik".
+            if let call, abs(start - call.start) < 0.3, call.words > 0, let cut = Self.drop(call.words, s) { s = cut }
+            if final { settled.append(best(s)); floating = "" } else { floating = s }
+        }
         let t = text
         if t != lastText { lastText = t; if !t.isEmpty { acts.append(.partial(t)) } }
         return acts
     }
 
+    /// The text after its first `n` words, or nil if nothing would be left.
+    static func drop(_ n: Int, _ s: String) -> String? {
+        var i = s.startIndex, left = n
+        while left > 0 {
+            guard let a = s[i...].firstIndex(where: { $0.isLetter || $0.isNumber }) else { return nil }
+            i = s[a...].firstIndex { !($0.isLetter || $0.isNumber) } ?? s.endIndex
+            left -= 1
+        }
+        let rest = tidy(String(s[i...]))
+        return rest.isEmpty ? nil : rest
+    }
     static func tidy(_ s: String) -> String {
         guard let a = s.firstIndex(where: { $0.isLetter || $0.isNumber || "\"„“€$-+".contains($0) }), s.contains(where: { $0.isLetter || $0.isNumber }) else { return "" }
         return s[a...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,6 +127,9 @@ public struct TurnTaker: Sendable {
     public mutating func tick(silence: Double, now: Double) -> [Act] {
         guard mode != .asleep else { return [] }
         let t = text
+        if t != latest { latest = t; latestAt = now }
+        // Loud music or a noisy room can hide the end of speech. When no new words arrive, the sentence is over anyway.
+        let silence = max(silence, now - max(spokenUntil, latestAt) - 1)
         if t.isEmpty {
             if mode == .listening, now - max(opened, spokenUntil) > 7, silence > 1 { return [.dismiss] }
             return []
@@ -151,6 +177,24 @@ public struct TurnTaker: Sendable {
 }
 
 extension TurnTaker {
+    /// "Nein, das grüne": changes what is being done right now. Whether it was meant for OpenSky is checked separately.
+    public static func isCorrection(_ s: String) -> Bool {
+        var w = s.words[...]
+        while let f = w.first, ["ach", "äh", "ähm", "oh", "uh", "um"].contains(f) { w = w.dropFirst() }
+        guard w.count >= 2, w.count <= 14, let f = w.first else { return false }
+        if ["nein", "nee", "nicht", "quatsch", "falsch", "sondern", "stattdessen", "lieber", "besser", "doch", "no", "nope", "not", "actually", "instead", "sorry"].contains(f) { return true }
+        return ["ich meinte", "ich meine", "i meant", "i mean", "warte nein", "wait no"].contains(w.prefix(2).joined(separator: " "))
+    }
+    /// "Nein, ich meinte …" and "Nein, lieber …" leave no doubt, unless a person is addressed or nothing is named.
+    static func isClearCorrection(_ s: String) -> Bool {
+        guard isCorrection(s), !isPlainRefusal(s) else { return false }
+        let w = s.words.prefix(5).joined(separator: " ")
+        return w.range(of: #"^(?:(?:ach|nein|nee|sorry|quatsch|no|oh|wait|warte) ){0,2}(?:ich meinte|i meant|lieber|stattdessen|sondern|instead)\b"#, options: .regularExpression) != nil
+    }
+    /// A refusal that names nothing else, e.g. "nein, lieber doch nicht".
+    public static func isPlainRefusal(_ s: String) -> Bool {
+        s.words.allSatisfy { ["nein", "nee", "ne", "nicht", "lieber", "doch", "bitte", "danke", "mach", "das", "es", "jetzt", "abbrechen", "stopp", "stop", "halt", "warte", "ja", "ach", "gar", "no", "dont", "don", "t", "do", "it", "please", "thanks", "cancel", "not", "now"].contains($0) }
+    }
     /// A goodbye ends the conversation locally.
     public static func isFarewell(_ s: String) -> Bool {
         let w = s.words.filter { !["pixel", "opensky", "okay", "ok", "gut", "alles", "klar", "super", "dir", "erstmal", "so"].contains($0) }.joined(separator: " ").replacingOccurrences(of: "das war s", with: "das wars")
@@ -159,17 +203,23 @@ extension TurnTaker {
 }
 
 /// Tracks speech against an adapting noise floor.
+///
+/// The floor is the quietest moment of the last three seconds. Speech always has short gaps, a fan has none,
+/// so the floor finds steady noise within seconds and is not pulled up by long sentences.
 public struct Loudness: Sendable {
     public private(set) var silence = 0.0
     public private(set) var level = 0.0
-    private var floor = -52.0
+    private var minima = [Double](repeating: -52, count: 6), lowest = 0.0, filled = 0.0, smooth: Double?
     public init() {}
     /// `db` is the RMS level of a block that lasts `seconds`.
     public mutating func add(db: Double, seconds: Double) {
         let d = max(-90, min(0, db))
-        // The floor follows quiet quickly and noise slowly.
-        floor += (d - floor) * (d < floor ? 0.25 : min(0.04, seconds * 0.12))
-        floor = max(-75, min(-24, floor))
+        // Single blocks of noise jump up and down, their short average does not.
+        let k = min(1, seconds / 0.09), e = smooth.map { $0 + (d - $0) * k } ?? d
+        smooth = e
+        lowest = min(lowest, e); filled += seconds
+        let floor = max(-75, min(-20, min(lowest, minima.min() ?? 0)))
+        if filled >= 0.5 { minima.removeFirst(); minima.append(lowest); lowest = 0; filled = 0 }
         let above = d - floor
         if above > 9, d > -58 { silence = 0 } else { silence += seconds }
         let target = max(0, min(1, (above - 5) / 28))

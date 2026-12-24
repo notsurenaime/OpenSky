@@ -13,7 +13,7 @@ Say “OpenSky, make the living room cosy and play some soft jazz”. It starts 
 | **Home** | Talks to Home Assistant directly over its WebSocket. Lights, switches, scenes, covers, climate, vacuums. Devices report back before OpenSky says “done”. |
 | **Music and video** | Any MCP player can take the role “Music” or “Video”. |
 | **Web** | Searches through your own SearXNG instance, reads pages and names its sources. |
-| **Apps** | Presses buttons and fills in fields through macOS Accessibility, with its own pointer. Your mouse stays where it is. It can also just show you where something is. |
+| **Apps** | Presses buttons and fills in fields through macOS Accessibility, with its own pointer, and checks at the control itself that it worked. If a click needs the mouse, it is put back right away. Say “show numbers”, then “click 7”, for anything hard to name. |
 | **Mac** | Apps, windows, volume, clipboard, timers, calendar, reminders, notes. |
 | **Everything else** | Every MCP server you connect. OpenSky searches their tools only when it needs one, so a hundred extra tools cost nothing. |
 
@@ -22,7 +22,7 @@ Say “OpenSky, make the living room cosy and play some soft jazz”. It starts 
 - **It waits for the thought, not for a fixed pause.** “Set a timer for …” keeps listening. “Turn off the light” is done.
 - **Follow up without the wake word.** After a reply, a model on your Mac decides whether you mean OpenSky or the person next to you.
 - **Interrupt any time.** Say “stop”, give a new order, click, or press Esc twice.
-- **Corrections count.** “No, fifteen” changes the timer you just set.
+- **Corrections count.** “No, fifteen” changes the timer you just set. While a request is still running, “no, the green one” needs no wake word either.
 
 ## Fast and cheap
 

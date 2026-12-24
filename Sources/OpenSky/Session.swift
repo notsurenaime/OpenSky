@@ -25,6 +25,7 @@ import OpenSkyCore
     @ObservationIgnored let level = LevelBox()
     @ObservationIgnored private let pointer = Pointer()
     @ObservationIgnored private let speaker = Speaker()
+    @ObservationIgnored let board = NumberBoard()
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var restTimer: DispatchWorkItem?
@@ -131,7 +132,7 @@ import OpenSkyCore
     }
     func cancel() {
         Trace.event("cancelled", ["phase": .string("\(phase)")])
-        abandon()
+        abandon(); board.hide()
         // A stop right after a command often means it was the wrong one.
         Task { [engine] in await engine.assistant.corrected() }
         settle()
@@ -150,7 +151,7 @@ import OpenSkyCore
             if phase == .thinking || speaking || timerRinging != nil, TurnTaker.isStop(s) { timerRinging != nil ? silenceTimer() : cancel(); return }
             if phase == .listening { heard = s }
         case .anticipate(let s, let named):
-            guard phase == .listening || (phase != .thinking && phase != .confirm && phase != .typing) else { return }
+            guard phase == .listening || (phase != .thinking && phase != .confirm && phase != .typing), NumberCommand(s, visible: board.visible) == nil else { return }
             if named || phase == .listening { guess(s, overheard: false) }
             else {
                 let context = last
@@ -163,7 +164,12 @@ import OpenSkyCore
         case .finalize: break
         }
     }
-    private static func meant(_ s: String, _ context: String) async -> Bool { await Attention.addressed(s, context: context) ?? Attention.looksLikeCommand(s) }
+    /// Set by automated tests in place of the local model.
+    @ObservationIgnored static var addressed: (@Sendable (String, String) -> Bool)?
+    private static func meant(_ s: String, _ context: String) async -> Bool { 
+        if let addressed { return addressed(s, context) }
+        if TurnTaker.isCorrection(s) { return await Attention.corrects(s, request: context) ?? Attention.looksLikeCommand(s) }
+        return await Attention.addressed(s, context: context) ?? Attention.looksLikeCommand(s) }
     private func guess(_ s: String, overheard: Bool) {
         Task { [engine, front] in
             let app: FrontApp
@@ -177,13 +183,24 @@ import OpenSkyCore
         Trace.dialog("heard", ["text": .string(s), "named": .bool(named), "phase": .string("\(phase)"), "open": .bool(open)])
         if timerRinging != nil { let idle = phase == .idle; silenceTimer(); if TurnTaker.isStop(s) || (idle && !named) { return } }
         if phase == .confirm {
-            if let yes = Attention.consent(s) { answerConsent(yes) }
+            guard let yes = Attention.consent(s) else { return }
+            // "Nein, an Paul" refuses and says what is wanted instead.
+            if !yes, TurnTaker.isCorrection(s), !TurnTaker.isPlainRefusal(s) { submit(s, overheard: false) } else { answerConsent(yes) }
             return
         }
         if TurnTaker.isStop(s), phase == .thinking || phase == .answer || speaking { cancel(); return }
         if TurnTaker.isFarewell(s), named || open { speaker.stop(); Task { [engine] in await engine.assistant.dropGuess() }; settle(sleep: true); return }
+        if phase != .typing, phase != .thinking, board.visible, NumberCommand(s, visible: true) != nil { submit(s, overheard: false); return }
+        // A correction needs no name while a request is running, but it has to be meant for OpenSky.
+        if !named, running != nil, phase == .thinking || phase == .answer, TurnTaker.isCorrection(s) {
+            let id = run, context = heard
+            Task { if await Self.meant(s, context), id == self.run, self.phase != .typing, self.phase != .confirm { Trace.event("steered"); self.submit(s, overheard: false) } }
+            return
+        }
         switch phase {
-        case .thinking: if named { submit(s, overheard: false) }        // A new order replaces the running one.
+        case .thinking:
+            // A new order replaces the running one.
+            if named { submit(s, overheard: false) }
         case .typing: break
         case .listening: submit(s, overheard: false)
         default:
@@ -206,18 +223,42 @@ import OpenSkyCore
         running?.cancel(); answerConsent(false); speaker.begin(); hold()
         heard = s; text = ""; sources = []; phase = .thinking
         listener.mode(.busy); firstText = nil
-        var hooks = Hooks()
-        hooks.onText = { t in Task { @MainActor in self.stream(id, t) } }
-        hooks.confirm = { q in await self.ask(id, q) }
-        hooks.point = { p, l, c in await self.pointer.fly(to: p, label: l, click: c) }
-        hooks.handsOn = { Self.hands() }
-        let fixed = hooks, front = self.front
+        let fixed = hooks(id), front = self.front
         self.front = nil
+        if let c = NumberCommand(s, visible: board.visible) { number(c, id, fixed); return }
+        board.hide()
         running = Task { [engine] in
             let app: FrontApp
             if let front { app = await front.value } else { app = await MacDesktop().front() }
             let r = await engine.assistant.run(s, app: app, overheard: overheard, hooks: fixed)
             self.finish(id, r, overheard: overheard)
+        }
+    }
+    private func hooks(_ id: Int) -> Hooks {
+        var hooks = Hooks()
+        hooks.onText = { t in Task { @MainActor in self.stream(id, t) } }
+        hooks.confirm = { q in await self.ask(id, q) }
+        hooks.point = { p, l, c in await self.pointer.fly(to: p, label: l, click: c) }
+        hooks.handsOn = { Self.hands() }
+        return hooks
+    }
+    /// Numbers on the controls of the front window. No model is involved.
+    private func number(_ c: NumberCommand, _ id: Int, _ hooks: Hooks) {
+        let node: UINode? = if case .pick(let n) = c { board[n] } else { nil }
+        if case .pick = c, node == nil { finish(id, Reply(.answer, L("Diese Nummer sehe ich nicht.", "I do not see that number.")), overheard: false); return }
+        board.hide()
+        running = Task { [engine] in
+            var r = Reply(.done, L("Ausgeblendet", "Hidden"))
+            do {
+                if let node { r = try await engine.screen.pick(node, ToolContext(confirm: hooks.confirm, point: hooks.point, handsOn: hooks.handsOn)) }
+                else if c == .show {
+                    let list = try await engine.screen.numbered()
+                    guard id == self.run, !Task.isCancelled else { return }
+                    self.board.show(list)
+                    r = list.isEmpty ? Reply(.answer, L("Hier finde ich nichts zum Anklicken.", "I find nothing to click here.")) : Reply(.done, L("Sag eine Nummer", "Say a number"))
+                }
+            } catch is CancellationError { r = Reply(.silent) } catch { r = Reply(.failed, (error as? SkyError)?.text ?? L("Das hat nicht geklappt.", "That did not work.")) }
+            self.finish(id, r, overheard: r.kind == .silent)
         }
     }
     /// Counts real clicks and key presses, so OpenSky stops when the person takes over.
@@ -287,7 +328,7 @@ import OpenSkyCore
     private func follow() {
         open = true; listener.mode(expecting ? .listening : .open); openTimer?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.sleep() }
-        openTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + (expecting ? Self.answerTime : Settings.current.continuous ? 90 : 12), execute: w)
+        openTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + max(board.visible ? NumberBoard.time : 0, expecting ? Self.answerTime : Settings.current.continuous ? 90 : 12), execute: w)
     }
     private func settle(sleep: Bool = false) { hold(); phase = .idle; heard = ""; text = ""; if sleep || !open { self.sleep() } else { follow() } }
     private func sleep() { open = false; expecting = false; if phase == .listening || phase == .thinking || phase == .confirm { return }; Settings.current.wakeEnabled ? listener.mode(.asleep) : listener.stop() }

@@ -149,4 +149,50 @@ import Testing
         #expect(!Attention.isEcho("mach lieber das Licht an", of: "Morgen wird es sonnig bei zwölf Grad."))
         #expect(Attention.looksLikeCommand("mach das heller") && !Attention.looksLikeCommand("ich war gestern beim Arzt"))
     }
+    @Test func aLoudFanDoesNotCountAsSpeech() {
+        var l = Loudness(), seed = 7.0
+        func jitter() -> Double { seed = (seed * 16807).truncatingRemainder(dividingBy: 2147483647); return seed / 2147483647 * 5 - 2.5 }
+        for _ in 0..<130 { l.add(db: -30 + jitter(), seconds: 0.03) }
+        // Six seconds of speech with the short gaps every sentence has.
+        for i in 0..<200 { l.add(db: (i % 20 < 17 ? -14 : -30) + jitter(), seconds: 0.03); if i > 3 { #expect(l.silence < 0.2) } }
+        for _ in 0..<20 { l.add(db: -30 + jitter(), seconds: 0.03) }
+        #expect(l.silence > 0.45)
+    }
+    @Test func noiseThatNeverStopsCannotHoldASentenceForever() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"]))
+        _ = t.hear("OpenSky, spiel etwas ruhige Musik", final: false, start: 0, end: 2)
+        var at: Double?
+        for i in 1...100 { let now = 2 + Double(i) * 0.05; if at == nil, !commits(t.tick(silence: 0, now: now)).isEmpty { at = now - 2 } }
+        #expect(at != nil && at! > 1.2 && at! < 2.6, "\(at ?? -1)")
+    }
+    @Test func theNameIsMatchedBySound() {
+        let w = WakeWord(["OpenSky", "Pixel"])
+        for s in ["OpenSky", "Open Sky", "Oppen Sky", "Oben Ski", "Ofen Sky", "Offen Skai", "Opan Sky", "Oh, Sky", "O Sky", "Hopen Sky", "Open-Sky", "Open Skype", "Obn Ski", "Oh pen Sky", "OpenC", "Open Sie", "Pixel", "Picksel", "Pixl", "Pixell"] { #expect(w.tail(s + ", Licht aus") == "Licht aus", "\(s)") }
+        for s in ["Offen gesagt nein", "Oben links", "Open Source ist gut", "Ohne Skizze geht das nicht", "Oben schien die Sonne", "Openair im Sommer", "Pixelig ist das", "Oben Skifahren", "Oben sie sind", "Open Course"] { #expect(w.tail(s) == nil, "\(s)") }
+    }
+    @Test func whatNoiseDoesToTheName() {
+        let w = WakeWord(["OpenSky"])
+        #expect(w.tail("Oben ist Sky Spiel etwas ruhige Musik.") == "Spiel etwas ruhige Musik.")
+        #expect(w.tail("Ofen Sky, mach das Licht aus") == "mach das Licht aus")
+        #expect(w.tail("Oben ist es kalt") == nil && w.tail("Der Ofen ist aus") == nil)
+        var t = TurnTaker(wake: w)
+        _ = t.hear("you", final: true, start: 0, end: 1)
+        #expect(t.hear("OpenSky, Pause", final: true, start: 1, end: 2) == [.wake, .partial("Pause")])
+        #expect(t.hear("you", final: true, start: 2, end: 2.3).isEmpty && t.text == "Pause")
+    }
+    @Test func aNameLostInTheFinalWordingIsNotPartOfTheRequest() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"]))
+        _ = t.hear("Oben ist Ski spiel etwas ruhige Musik", final: false, start: 0, end: 3)
+        _ = t.hear("Oben ist kalt Spiel etwas ruhige Musik.", final: true, start: 0, end: 3)
+        #expect(t.text == "Spiel etwas ruhige Musik.")
+        _ = t.hear("Und dann Jazz.", final: true, start: 3.2, end: 4)
+        #expect(t.text == "Spiel etwas ruhige Musik. Und dann Jazz.")
+    }
+    @Test func corrections() {
+        for s in ["Nein, das grüne", "nee, im Schlafzimmer", "Ich meinte die Stehlampe", "Ach nein, lieber Jazz", "actually, the other one"] { #expect(TurnTaker.isCorrection(s), "\(s)") }
+        for s in ["Nein", "Kannst du mal kommen", "Das war nicht gut", "ich meinte"] { #expect(!TurnTaker.isCorrection(s) || s == "ich meinte", "\(s)") }
+        for s in ["Nein, ich meinte einen Elektromotor", "Nein, lieber kurz", "Ich meinte die Stehlampe"] { #expect(TurnTaker.isClearCorrection(s), "\(s)") }
+        for s in ["Nein, lieber nicht", "Nein, Mama, ich komme morgen", "Nein, das ist mir lieber"] { #expect(!TurnTaker.isClearCorrection(s), "\(s)") }
+        #expect(TurnTaker.isPlainRefusal("Nein, lieber doch nicht") && !TurnTaker.isPlainRefusal("Nein, an Paul"))
+    }
 }

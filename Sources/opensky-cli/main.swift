@@ -34,9 +34,14 @@ case "voices":
     // voices <dir> <fast|exact> <wake,wake> <phrase>…
     let a = Array(arguments.dropFirst())
     try await hearing(Array(a.dropFirst(3)), wake: a[2].components(separatedBy: ","), fast: a[1] == "fast", dir: URL(fileURLWithPath: a[0]))
+case "meant":
+    // meant [correct] <last exchange> <sentence>…   what the model on this Mac thinks about overheard speech
+    if arguments[1] == "correct" { for s in arguments.dropFirst(3) { print(await Attention.corrects(s, request: arguments[2]).map { $0 ? "yes" : "no " } ?? "?  ", s) }; break }
+    for s in arguments.dropFirst(2) { print(await Attention.addressed(s, context: arguments[1]).map { $0 ? "yes" : "no " } ?? "?  ", s) }
 case "hear":
-    // hear <file> [wake words…]
-    let v = try await listen(arguments[1], wake: Array(arguments.dropFirst(2)), hints: Array(arguments.dropFirst(2)))
+    // hear [--doze] <file> [wake words…]   --doze starts after a quiet while, as in daily use
+    let a = arguments.dropFirst().filter { $0 != "--doze" }, wake = Array(a.dropFirst())
+    let v = try await listen(a[0], wake: wake, hints: wake, doze: arguments.contains("--doze") ? 3 : 0)
     print(v.raw.joined(separator: "\n")); print("woke \(v.woke) commit \(v.commit ?? "–") delay \(v.delay) ms guess lead \(v.guessLead) ms")
 default:
     print("opensky-cli \(OpenSky.version)\n  ask \"…\" [\"…\"] [--yes]   talk to the real assistant\n  connections              show connection health\n  hear <file> [wake …]     run a recording through the voice pipeline\n  eval [rounds] [filter]   score the planner against simulated devices")

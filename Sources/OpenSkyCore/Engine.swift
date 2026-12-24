@@ -11,6 +11,7 @@ public final class Engine: Sendable {
     public let plans = PlanCache()
     public let apps = AppIndex()
     public let search = WebSearch()
+    public let screen: ScreenTool
     public let assistant: Assistant
     public let model: ChatClient
     private let key = KeyBox()
@@ -46,10 +47,11 @@ public final class Engine: Sendable {
     public init(model override: (any ChatModel)? = nil, extra: [any Tool] = [], desktop: any Desktop = MacDesktop()) {
         let c = Connections(), h = home, n = notes, key = self.key
         connections = c
+        screen = ScreenTool(desktop)
         let p = Players(c)
         players = p
         model = ChatClient(key: { key.get() })
-        let tools: [any Tool] = [HomeTool(h), MusicTool(c), VideoTool(c), MacTool(apps), ScreenTool(desktop), search, ReadPage(search),
+        let tools: [any Tool] = [HomeTool(h), MusicTool(c), VideoTool(c), MacTool(apps), screen, search, ReadPage(search),
                                  TimerTool(timers), CalendarTool(), NotesTool(n), FindTools(c), UseTool(c)] + extra
         assistant = Assistant(model: override ?? model, tools: tools, plans: plans, meter: meter) {
             var stable: [String] = [], live: [String] = []

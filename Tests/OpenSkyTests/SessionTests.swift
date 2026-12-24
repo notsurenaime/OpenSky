@@ -51,4 +51,52 @@ private let use = Completion(calls: [ToolCall(id: "a", name: "probe", arguments:
         let s = session([silent, silent]); s.submit("wollemops", overheard: false); #expect(await wait { s.phase == .answer && !s.text.isEmpty })
         let o = session([silent]); o.submit("wollemops", overheard: true); #expect(await wait { o.phase == .idle })
     }
+    /// Far away from every screen, so nothing is drawn during tests.
+    private struct Window: Desktop {
+        final class Log: @unchecked Sendable { private let l = NSLock(); private var a: [ScreenTool.Step] = []; func add(_ s: ScreenTool.Step) { l.withLock { a.append(s) } }; var all: [ScreenTool.Step] { l.withLock { a } } }
+        let log = Log()
+        func front() async -> FrontApp { FrontApp(name: "Safari", pid: 7) }
+        func window(_ a: FrontApp) async -> Int { 1 }
+        func snapshot(_ a: FrontApp) async throws -> UISnapshot {
+            func n(_ i: Int, _ t: String) -> UINode { UINode(id: i, role: "button", label: t, frame: CGRect(x: -90_000, y: -90_000 + i * 60, width: 100, height: 20), actions: ["press"]) }
+            return UISnapshot(app: "Safari", window: log.all.isEmpty ? "A" : "B", nodes: [n(1, "Eins"), n(2, "Zwei"), n(3, "Jetzt kaufen"), n(4, "Vier")], place: 1)
+        }
+        func perform(_ s: ScreenTool.Step, on n: UINode?) async -> Bool { log.add(s); return true }
+    }
+    private func numbers() -> (Session, Window) { _ = NSApplication.shared; let w = Window(); return (Session(engine: Engine(model: Script([]), desktop: w)), w) }
+    @Test func numbersAreShownAndChosenWithoutAModel() async {
+        let (s, w) = numbers(); s.submit("Zeig mir die Nummern", overheard: false)
+        #expect(await wait { s.phase == .done && s.board.visible && s.open })
+        s.listener.onAct(.commit("Klick auf die zwei.", named: false))
+        #expect(await wait { s.phase == .done && s.text == "Zwei" }); #expect(w.log.all == [.press(2)] && !s.board.visible)
+    }
+    @Test func aRiskyNumberStillAsks() async {
+        let (s, w) = numbers(); s.submit("Zeig Nummern", overheard: false); #expect(await wait { s.board.visible && s.phase == .done })
+        // The shortcut must not take the numbers away before one can be said.
+        s.beginListening(); #expect(s.board.visible)
+        s.submit("Nummer 3", overheard: false); #expect(await wait { s.phase == .confirm && s.text.contains("Jetzt kaufen") }); #expect(w.log.all.isEmpty)
+        s.answerConsent(false); #expect(await wait { s.phase != .confirm && s.phase != .thinking }); #expect(w.log.all.isEmpty)
+    }
+    @Test func aNumberThatIsNotThereDoesNothing() async {
+        let (s, w) = numbers(); s.submit("Zeig Nummern", overheard: false); #expect(await wait { s.board.visible && s.phase == .done })
+        s.submit("Klick 9", overheard: false); #expect(await wait { s.phase == .answer }); #expect(w.log.all.isEmpty)
+        s.cancel(); #expect(!s.board.visible)
+    }
+    @Test func refusingWithACorrectionStartsAgain() async {
+        let s = session([use, Completion(text: "Gut, an Paul.")], asks: true); s.submit("schick das an Anna", overheard: false)
+        #expect(await wait { s.phase == .confirm }); s.listener.onAct(.commit("Nein, an Paul", named: false))
+        #expect(await wait { s.phase == .answer && s.text == "Gut, an Paul." }); #expect(s.heard == "Nein, an Paul")
+        let t = session([use, Completion(text: "leer")], asks: true); t.submit("schick das", overheard: false)
+        #expect(await wait { t.phase == .confirm }); t.listener.onAct(.commit("Nein, lieber doch nicht", named: false))
+        #expect(await wait { t.phase == .done }); #expect(t.heard == "schick das")
+    }
+    @Test func aCorrectionReplacesTheRunningRequest() async {
+        Session.addressed = { s, _ in !s.contains("Mama") }; defer { Session.addressed = nil }
+        let s = session([Completion(text: "rot"), Completion(text: "grün")], .milliseconds(400)); s.submit("mach das rote Licht an", overheard: false)
+        try? await Task.sleep(for: .milliseconds(60))
+        s.listener.onAct(.commit("Nein, Mama kommt später", named: false)); s.listener.onAct(.commit("Kannst du mal kommen", named: false))
+        try? await Task.sleep(for: .milliseconds(60)); #expect(s.heard == "mach das rote Licht an")
+        s.listener.onAct(.commit("Nein, das grüne", named: false))
+        #expect(await wait { s.heard == "Nein, das grüne" }); #expect(await wait { s.phase == .answer })
+    }
 }

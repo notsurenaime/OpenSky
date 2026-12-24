@@ -26,7 +26,9 @@ public struct UINode: Sendable, Hashable {
 public struct UISnapshot: Sendable, Equatable {
     public var app: String, window: String, url: String
     public var nodes: [UINode]
-    public init(app: String, window: String = "", url: String = "", nodes: [UINode]) { self.app = app; self.window = window; self.url = url; self.nodes = nodes }
+    /// Which window this is. Titles change, this does not. 0 means unknown.
+    public var place = 0
+    public init(app: String, window: String = "", url: String = "", nodes: [UINode], place: Int = 0) { self.app = app; self.window = window; self.url = url; self.nodes = nodes; self.place = place }
 
     public func node(_ id: Int) -> UINode? { nodes.first { $0.id == id } }
     var signature: Int {
@@ -94,8 +96,10 @@ public enum Guard {
         for step in steps {
             switch step {
             case .press(let i): focus = s.node(i).flatMap { $0.isField ? $0 : nil }
-            case .write(let i, _, let submit):
+            case .write(let i, let text, let submit):
                 focus = s.node(i)
+                // A line break in a one-line field acts like Return.
+                if text.contains(where: \.isNewline), focus?.role != "textarea" { return L("Eingabe abschicken", "Submit this input") }
                 // Return in a search or address field only navigates. Elsewhere it may send something.
                 if submit, focus?.role != "search" { return L("Eingabe abschicken", "Submit this input") }
             case .key("enter"): if focus?.role != "search" { return L("Eingabetaste", "Return key") }; focus = nil

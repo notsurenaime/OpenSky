@@ -6,7 +6,7 @@ import OpenSkyCore
 /// Plays recordings through the real voice pipeline at natural speed and reports what it decided, and when.
 struct Verdict: Sendable { var file: String, woke = false, commit: String? = nil, named = false, delay = 0, guessLead = 0, guesses = 0, raw: [String] = [] }
 
-func listen(_ path: String, wake: [String], hints: [String], mode: TurnTaker.Mode = .asleep, speed: Double = 1, fast: Bool = true) async throws -> Verdict {
+func listen(_ path: String, wake: [String], hints: [String], mode: TurnTaker.Mode = .asleep, speed: Double = 1, fast: Bool = true, doze: Double = 0) async throws -> Verdict {
     let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
     let format = file.processingFormat
     final class State: @unchecked Sendable {
@@ -15,7 +15,7 @@ func listen(_ path: String, wake: [String], hints: [String], mode: TurnTaker.Mod
         func apply(_ acts: [TurnTaker.Act]) {
             for a in acts {
                 switch a {
-                case .wake: v.woke = true
+                case .wake: v.woke = true; ear?.dozing = false
                 case .finalize: ear?.finalize()
                 case .anticipate(let s, _): guess = (s, position); v.guesses += 1
                 case .commit(let s, let n) where v.commit == nil:
@@ -45,7 +45,8 @@ func listen(_ path: String, wake: [String], hints: [String], mode: TurnTaker.Mod
         for c in 0..<Int(format.channelCount) { for i in 0..<Int(block) { b.floatChannelData![c][i] = Float.random(in: -0.0008...0.0008) } }
         return b
     }
-    for _ in 0..<8 { ear.push(quiet()); await wait() }
+    ear.dozing = doze > 0
+    for _ in 0..<(8 + Int(doze / 0.04)) { ear.push(quiet()); await wait() }
     while file.framePosition < file.length {
         let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: block)!
         try file.read(into: b, frameCount: block)

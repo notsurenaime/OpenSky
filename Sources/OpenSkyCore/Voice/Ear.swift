@@ -110,7 +110,25 @@ public enum Attention {
     public static func addressed(_ speech: String, context: String) async -> Bool? {
         await OnDevice.shared.judge(rules, L("Letzter Austausch: ", "Last exchange: ") + (context.isEmpty ? L("keiner", "none") : context.clipped(400)) + "\n" + L("Neue Äußerung: ", "New utterance: ") + speech.clipped(400))
     }
-    public static func prepare() { let r = rules; Task { await OnDevice.shared.prepare(r) } }
+    static var steering: String { L("""
+    Ein Assistent führt gerade einen Auftrag aus. Jemand sagt dabei einen Satz, der mit einem Widerspruch beginnt. Entscheide, ob der Satz den Auftrag ändert oder ob er ein Gespräch zwischen Menschen ist. ja: Der Satz nennt etwas, das statt dessen im Auftrag stehen könnte, etwa eine andere Farbe, ein anderes Gerät, einen anderen Raum, eine andere Zahl, Zeit, Person, ein anderes Thema oder eine andere Art. nein: Der Satz erzählt etwas, antwortet einem Menschen oder spricht jemanden mit Namen an.
+    Auftrag: spiel Jazz. Satz: Nein, lieber Klassik. → ja
+    Auftrag: wie wird das Wetter in Köln. Satz: Nein, in Bremen. → ja
+    Auftrag: spiel Jazz. Satz: Nein, ich habe den Schlüssel nicht gesehen. → nein
+    Auftrag: mach das Fenster zu. Satz: Nein Papa, ich bin gleich da. → nein
+    """, """
+    An assistant is carrying out a request. Someone says a sentence that starts with an objection. Decide whether it changes the request or is talk between people. yes: it names something that could stand in the request instead, such as another colour, device, room, number, time, person, topic or manner. no: it tells a story, answers a person or addresses someone by name.
+    Request: play jazz. Sentence: No, classical please. → yes
+    Request: weather in Boston. Sentence: No, in Denver. → yes
+    Request: play jazz. Sentence: No, I have not seen the keys. → no
+    Request: close the window. Sentence: No dad, I am coming. → no
+    """) }
+    /// Does an objection change the running request? `nil` means the local model is not available.
+    public static func corrects(_ speech: String, request: String) async -> Bool? {
+        if TurnTaker.isClearCorrection(speech) { return true }
+        return await OnDevice.shared.judge(steering, L("Auftrag: ", "Request: ") + request.clipped(300) + L(". Satz: ", ". Sentence: ") + speech.clipped(300))
+    }
+    public static func prepare() { let r = [rules, steering]; Task { for x in r { await OnDevice.shared.prepare(x) } } }
     /// Strict fallback without the local model: only sentences that open like a command.
     public static func looksLikeCommand(_ s: String) -> Bool {
         guard let f = s.words.first, s.words.count <= 14 else { return false }
