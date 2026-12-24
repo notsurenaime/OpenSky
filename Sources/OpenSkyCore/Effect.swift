@@ -11,6 +11,7 @@ enum Effect: Equatable {
     /// Nothing that belongs to this step is visible.
     case missing(String)
 
+    var word: String { switch self { case .confirmed: "confirmed"; case .changed: "changed"; case .missing: "missing" } }
     var counts: Bool { if case .missing = self { false } else { true } }
 
     static func spot(_ n: UINode) -> String { "\(n.role)@\(Int(n.frame.midX / 6)),\(Int(n.frame.midY / 6))" }

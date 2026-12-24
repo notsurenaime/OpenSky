@@ -41,6 +41,9 @@ import OpenSkyCore
     @ObservationIgnored private var voiceEnded = Date.distantPast
     /// OpenSky asked something, so the next sentence is the answer.
     @ObservationIgnored private var expecting = false
+    /// Sentences in a row that were meant for somebody else. A busy room ends the conversation.
+    @ObservationIgnored private var chatter = 0
+    @ObservationIgnored private var openUntil = Date.distantPast
     static var answerTime = 14.0
     @ObservationIgnored private var front: Task<FrontApp, Never>?
     @ObservationIgnored private var bell: NSSound?
@@ -140,7 +143,18 @@ import OpenSkyCore
         abandon(); board.hide()
         // A stop right after a command often means it was the wrong one.
         Task { [engine] in await engine.assistant.corrected() }
-        settle()
+        // Whoever stops it wants quiet, not another twenty seconds of listening.
+        settle(sleep: true)
+    }
+    /// "Hör auf zuzuhören".
+    private func dismiss(_ d: TurnTaker.Dismissal) {
+        Trace.event("dismissed", ["off": .bool(d == .off)])
+        abandon(); board.hide(); hold(); open = false; chatter = 0
+        if d == .off {
+            Settings.update { $0.wakeEnabled = false }
+            show(.done, L("Mikrofon aus. Klick auf mich, wenn du mich brauchst.", "Microphone off. Click me when you need me."), 4, sleep: true)
+            listener.stop()
+        } else { show(.done, L("Okay, ich höre weg.", "Okay, I stop listening."), 1.4, sleep: true); listener.mode(.asleep) }
     }
     func forget() { cancel(); last = ""; Task { [engine] in await engine.assistant.reset() } }
 
@@ -160,7 +174,8 @@ import OpenSkyCore
             if named || phase == .listening { guess(s, overheard: false) }
             else {
                 let context = last
-                let t = Task { await Self.meant(s, context) }
+                let strict = chatter > 1, asked = expecting
+                let t = Task { asked ? true : await Self.meant(s, context, strict: strict) }
                 gate = (s, t)
                 Task { if await t.value, self.gate?.0 == s { self.guess(s, overheard: true) } }
             }
@@ -171,10 +186,10 @@ import OpenSkyCore
     }
     /// Set by automated tests in place of the local model.
     @ObservationIgnored static var addressed: (@Sendable (String, String) -> Bool)?
-    private static func meant(_ s: String, _ context: String) async -> Bool { 
+    private static func meant(_ s: String, _ context: String, strict: Bool = false) async -> Bool { 
         if let addressed { return addressed(s, context) }
         if TurnTaker.isCorrection(s) { return await Attention.corrects(s, request: context) ?? Attention.looksLikeCommand(s) }
-        return await Attention.addressed(s, context: context) ?? Attention.looksLikeCommand(s) }
+        return await Attention.addressed(s, context: context, strict: strict) ?? Attention.looksLikeCommand(s) }
     private func guess(_ s: String, overheard: Bool) {
         Task { [engine, front] in
             let app: FrontApp
@@ -187,6 +202,11 @@ import OpenSkyCore
         spokenAt = listener.lastVoice
         Trace.dialog("heard", ["text": .string(s), "named": .bool(named), "phase": .string("\(phase)"), "open": .bool(open)])
         if timerRinging != nil { let idle = phase == .idle; silenceTimer(); if TurnTaker.isStop(s) || (idle && !named) { return } }
+        if let d = TurnTaker.dismissal(s), named || open || speaking || phase == .thinking || phase == .confirm || phase == .listening { dismiss(d); return }
+        if !Settings.current.wakeEnabled, named, TurnTaker.wantsListening(s) {
+            Settings.update { $0.wakeEnabled = true }; hold(); show(.done, L("Ich höre wieder zu.", "I am listening again."), 1.6, sleep: true); return
+        }
+        if named { chatter = 0 }
         if phase == .confirm {
             guard let yes = Attention.consent(s) else { return }
             // "Nein, an Paul" refuses and says what is wanted instead.
@@ -214,14 +234,22 @@ import OpenSkyCore
         default:
             if named { submit(s, overheard: false); return }
             guard open || speaking else { return }
-            let context = last, prepared = gate.flatMap { PlanCache.key($0.0) == PlanCache.key(s) ? $0.1 : nil } ?? Task { await Self.meant(s, context) }
+            // An answer to a question needs no check. The planner can still stay silent.
+            let context = last, strict = chatter > 1, asked = expecting, prepared = gate.flatMap { PlanCache.key($0.0) == PlanCache.key(s) ? $0.1 : nil } ?? Task { asked ? true : await Self.meant(s, context, strict: strict) }
             gate = nil
             Task {
                 let mine = await prepared.value
                 Trace.dialog("attention", ["text": .string(s), "mine": .bool(mine)])
-                if mine, self.phase != .thinking, self.phase != .listening { self.submit(s, overheard: true) }
+                if !mine { self.ignored() } else if self.phase != .thinking, self.phase != .listening { self.submit(s, overheard: true) }
             }
         }
+    }
+
+    /// Talk between people never prolongs the conversation, and three such sentences end it.
+    private func ignored() {
+        chatter += 1
+        Trace.event("not_addressed", ["row": .int(chatter)])
+        if chatter >= 3, open, !expecting { openTimer?.cancel(); self.sleep() }
     }
 
     // MARK: Running a request
@@ -289,14 +317,19 @@ import OpenSkyCore
         Trace.dialog("reply", ["to": .string(heard), "kind": .string(r.kind.rawValue), "text": .string(r.text)])
         last = "\(heard) → \(r.text)"
         sources = r.sources
+        if r.stopped { next = nil }
         if let s = next, r.kind != .question, r.kind != .ended { next = nil; open = true; submit(s, overheard: true); return }
         switch r.kind {
-        case .silent where overheard: settle()
+        case .silent where overheard:
+            hold(); phase = .idle; heard = ""; text = ""
+            ignored()
+            let left = openUntil.timeIntervalSinceNow
+            if open, left > 0.5 { listener.mode(.open); close(after: left) } else { self.sleep() }
         case .silent:
             // Someone who says the name always gets a reaction.
             let t = L("Das habe ich nicht verstanden. Noch einmal?", "I did not catch that. Once more?")
             expecting = true; show(.answer, t, Self.answerTime); speak(t); if !speaking { follow() }
-        case .ended: open = false; r.text.isEmpty ? settle(sleep: true) : show(.done, r.text, 1.2, sleep: true)
+        case .ended: chatter = 0; open = false; r.text.isEmpty ? settle(sleep: true) : show(.done, r.text, 1.2, sleep: true)
         case .failed: fail(r.text)
         case .done: show(.done, r.text, min(3.2, 1.3 + Double(r.text.count) * 0.02)); follow()
         case .question:
@@ -313,7 +346,7 @@ import OpenSkyCore
     private func ask(_ id: Int, _ q: String) async -> Bool {
         guard id == run else { return false }
         hold(); text = q; phase = .confirm
-        listener.mode(.listening)
+        listener.mode(.open, fresh: true)
         if Settings.current.speakReplies { speaker.begin(); speaker.grow(q, final: true) }
         let yes = await withCheckedContinuation { c in
             consent = c
@@ -335,8 +368,9 @@ import OpenSkyCore
     }
     /// Keeps listening for a follow-up for a while.
     private func follow() {
-        open = true; listener.mode(expecting ? .listening : .open); openTimer?.cancel()
-        close(after: max(board.visible ? NumberBoard.time : 0, expecting ? Self.answerTime : Settings.current.continuous ? 90 : Self.followTime))
+        open = true; listener.mode(.open); openTimer?.cancel()
+        let time = max(board.visible ? NumberBoard.time : 0, expecting ? Self.answerTime : Settings.current.continuous ? 90 : Self.followTime)
+        openUntil = Date().addingTimeInterval(time); close(after: time)
     }
     static var followTime = 20.0
     private func close(after s: Double, again: Int = 0) {

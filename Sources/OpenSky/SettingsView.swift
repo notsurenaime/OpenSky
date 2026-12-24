@@ -10,6 +10,8 @@ import SwiftUI
 enum Permissions {
     static var microphone: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
     static var control: Bool { AXIsProcessTrusted() }
+    static var picture: Bool { CGPreflightScreenCaptureAccess() }
+    static func askPicture() { if !CGRequestScreenCaptureAccess() { open("ScreenCapture") } }
     /// The old entry of an earlier signature was removed. From now on only the switch in System Settings is missing.
     static var waitingForSwitch: Bool { !control && UserDefaults.standard.string(forKey: "controlAsked") == signature }
     /// What macOS ties the permission to. It only changes when OpenSky is signed differently.
@@ -132,6 +134,9 @@ private struct SetupPage: View {
                     if !Permissions.control { Button(Permissions.waitingForSwitch ? L("Liste öffnen", "Open list") : L("Erlauben", "Allow")) { Permissions.askControl() } }
                 }
                 if Permissions.control { ControlCheckRow() }
+                StatusRow(title: L("Bildschirm lesen", "Read the screen"), detail: L("Nur für Apps, die ihre Knöpfe nicht beschreiben, etwa Spiele. Das Bild wird auf diesem Mac gelesen und sofort verworfen.", "Only for apps that do not describe their buttons, such as games. The picture is read on this Mac and dropped at once."), light: Permissions.picture ? .good : .off) {
+                    if !Permissions.picture { Button(L("Erlauben", "Allow")) { Permissions.askPicture() } }
+                }
                 StatusRow(title: "Home Assistant", detail: home == .ready ? L("Direkt verbunden", "Connected directly") : L("Licht, Steckdosen und Szenen ohne Umweg steuern", "Control lights, switches and scenes directly"), light: home == .ready ? .good : .off) {
                     if home != .ready { Button(L("Verbinden", "Connect")) { go(.connections) } }
                 }

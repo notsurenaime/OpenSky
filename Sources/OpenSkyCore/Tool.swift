@@ -18,9 +18,12 @@ public struct ToolOutput: Sendable {
     public var final: Bool
     public var sources: [Source] = []
     public var image: String?
+    /// The step ran, but nothing shows that it did anything.
+    public var stuck = false
     public init(_ text: String, summary: String = "", final: Bool = false, sources: [Source] = [], image: String? = nil) {
         self.text = text; self.summary = summary; self.final = final; self.sources = sources; self.image = image
     }
+    func without(effect: Bool = true) -> ToolOutput { var o = self; o.stuck = effect; return o }
     public static func done(_ summary: String) -> ToolOutput { ToolOutput("ok: " + summary, summary: summary, final: true) }
 }
 

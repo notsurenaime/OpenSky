@@ -47,6 +47,8 @@ final class Listener: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.opensky.listener", qos: .userInteractive)
     private var capture: Capture?, ear: Ear?
     private var taker = TurnTaker(wake: WakeWord(Settings.current.wakeWords))
+    /// The person who said the name last. Sentences without the name count only if they come from the same voice.
+    private var caller: Voice?
     private var position = 0.0, wantsLevel = false, lastLevel = 0.0, generation = 0, failures = 0
     private(set) var state: State = .off
     private let clock = NSLock()
@@ -75,7 +77,10 @@ final class Listener: @unchecked Sendable {
     }
     func stop() { queue.async { [self] in generation += 1; tearDown(); taker.set(.asleep, at: position); set(.off) } }
     /// `keep` leaves the words that followed the wake phrase in place.
-    func mode(_ m: TurnTaker.Mode, keep: Bool = false) { queue.async { [self] in
+    /// `fresh` forgets everything said before, so that an old "ja" never answers a new question.
+    func mode(_ m: TurnTaker.Mode, keep: Bool = false, fresh: Bool = false) { queue.async { [self] in
+        if fresh { taker.set(.asleep, at: position) }
+        if m == .asleep { ear?.background = nil }
         if !keep { taker.set(m, at: position) }; ear?.dozing = m == .asleep; wantsLevel = m == .listening
         if m != .asleep { Attention.prepare() }
     } }
@@ -172,10 +177,25 @@ final class Listener: @unchecked Sendable {
         case .failed(let t): fail(g, t, hints)
         }
     }
+    private func stranger() -> Bool {
+        guard let caller, let v = ear?.voice(from: taker.span.from, to: taker.span.to) else { return false }
+        return v.isOther(than: caller)
+    }
     private func deliver(_ acts: [TurnTaker.Act]) {
         for a in acts {
             if a == .finalize { ear?.finalize(); continue }
             if a == .wake { ear?.dozing = false; wantsLevel = true }
+            switch a {
+            case .wake, .commit(_, named: true):
+                // Too short to tell means no comparison, never a comparison with whoever spoke before.
+                caller = ear?.voice(from: taker.span.from, to: taker.span.to); ear?.background = caller.map { $0.level - 17 }
+            case .partial(let s):
+                // "Stopp" from the sofa behind must not end anything. Checked only where it matters.
+                if taker.mode != .listening, TurnTaker.isStop(s), stranger() { continue }
+            case .anticipate(_, named: false): if stranger() { continue }
+            case .commit(_, named: false): if stranger() { Trace.event("other_voice"); continue }
+            default: break
+            }
             DispatchQueue.main.async { self.onAct(a) }
         }
     }

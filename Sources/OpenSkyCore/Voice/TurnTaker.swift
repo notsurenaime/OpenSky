@@ -61,6 +61,8 @@ public struct TurnTaker: Sendable {
     private var call: (start: Double, words: Int)?
     /// The sentence may be about the TV channel.
     private var doubtful = false
+    /// Where the words of the current utterance were heard. Stays readable after the commit.
+    public private(set) var span = (from: 0.0, to: 0.0)
 
     public init(wake: WakeWord) { self.wake = wake }
 
@@ -116,6 +118,8 @@ public struct TurnTaker: Sendable {
             if final { settled.append(best(s)); floating = "" } else { floating = s }
         }
         let t = text
+        if lastText.isEmpty, !t.isEmpty || named { span.from = call?.start ?? start }
+        span.to = max(span.from, end)
         if t != lastText { lastText = t; if !t.isEmpty { acts.append(.partial(t)) } }
         return acts
     }
@@ -210,6 +214,30 @@ extension TurnTaker {
     public static func isPlainRefusal(_ s: String) -> Bool {
         s.words.allSatisfy { ["nein", "nee", "ne", "nicht", "lieber", "doch", "bitte", "danke", "mach", "das", "es", "jetzt", "abbrechen", "stopp", "stop", "halt", "warte", "ja", "ach", "gar", "no", "dont", "don", "t", "do", "it", "please", "thanks", "cancel", "not", "now"].contains($0) }
     }
+    /// "Hör auf zuzuhören" and everything else that sends OpenSky away.
+    public enum Dismissal: Sendable {
+        /// The conversation is over. The name still works.
+        case pause
+        /// The microphone goes off until the person switches it on again.
+        case off
+    }
+    public static func dismissal(_ s: String) -> Dismissal? {
+        let filler: Set<String> = ["bitte", "jetzt", "mal", "endlich", "sofort", "okay", "ok", "sky", "opensky", "danke", "einfach", "doch", "auch", "gerade", "grad", "erstmal", "please", "now", "just"]
+        let w = s.words.filter { !filler.contains($0) }
+        guard !w.isEmpty, w.count <= 9 else { return nil }
+        let t = w.joined(separator: " ")
+        func has(_ p: String) -> Bool { t.range(of: "^(?:\(p))$", options: .regularExpression) != nil }
+        if has("(?:mach|mache|schalt|schalte|stell|stelle) (?:das |dein |dir das )?mikro(?:fon|phon)? (?:aus|ab|stumm)|(?:das |dein )?mikro(?:fon|phon)? (?:aus|ab|stumm)|(?:schalt|schalte|stell|stelle|mach) dich (?:stumm|aus|ab)|hör(?:e)? (?:komplett|ganz|vollständig|gar) (?:nicht mehr zu|auf (?:zuzuhören|zu zuhören|zu hören|mitzuhören))|(?:turn|switch) (?:off )?(?:your |the )?(?:microphone|mic)(?: off)?|mute yourself|stop listening (?:completely|entirely)") { return .off }
+        if has("(?:du (?:kannst|sollst|musst|darfst) )?(?:hör|höre|hörst)? ?(?:auf|aufhören|stopp|stop) (?:mir |uns )?(?:zuzuhören|zu zuhören|zu hören|mitzuhören|zu lauschen|zuhören)|hör(?:e)? (?:mir |uns )?(?:nicht|nich|nimmer)(?: mehr)? (?:zu|mit|hin)|hör(?:e)? weg|(?:du (?:brauchst|musst|sollst) )?(?:mir |uns )?nicht(?: mehr)? (?:zuhören|mithören|hinhören|zuzuhören)|zuhören (?:beenden|aus|stoppen|aufhören)|(?:geh |leg dich )(?:wieder )?schlafen|schlaf (?:weiter|gut|ein)|lass (?:mich|uns) in ruhe|sei (?:still|ruhig|leise)|ruhe|halt (?:die klappe|den mund|die fresse)|klappe|schnauze") { return .pause }
+        if has("(?:das |es )?(?:war|ist|galt) nicht (?:für|an) dich(?: gemeint| gerichtet)?|nicht du|du (?:warst|bist) nicht gemeint|(?:ich )?(?:rede|spreche|red|sprech|habe|hab|meine|meinte) (?:gar )?nicht (?:mit )?(?:dir|dich)(?: geredet| gesprochen| gemeint)?|dich (?:habe|hab|meine|meinte) ich nicht(?: gemeint)?|schon gut|vergiss es") { return .pause }
+        if has("(?:stop|quit|dont|don t|do not) listen(?:ing)?(?: to (?:me|us))?|go (?:back )?to sleep|(?:be )?quiet|shut up|not you|(?:that )?(?:was not|wasn t|wasnt) (?:meant )?for you|i (?:m not|am not|was not|wasn t|wasnt) talking to you|leave (?:me|us) alone|never ?mind|forget it") { return .pause }
+        return nil
+    }
+    /// Said after a click, while the microphone is switched off.
+    public static func wantsListening(_ s: String) -> Bool {
+        let t = s.words.filter { !["bitte", "jetzt", "mal", "please", "sky", "opensky"].contains($0) }.joined(separator: " ")
+        return t.range(of: "^(?:hör(?:e)? (?:mir |uns )?wieder (?:zu|mit)|wieder zuhören|(?:(?:mach|schalt|schalte|stell) )?(?:das |dein )?mikro(?:fon|phon)? (?:wieder )?(?:an|ein)|start listening(?: again)?|listen again)$", options: .regularExpression) != nil
+    }
     /// A goodbye ends the conversation locally.
     public static func isFarewell(_ s: String) -> Bool {
         let w = s.words.filter { !["pixel", "opensky", "sky", "okay", "ok", "gut", "alles", "klar", "super", "dir", "erstmal", "so"].contains($0) }.joined(separator: " ").replacingOccurrences(of: "das war s", with: "das wars")
@@ -224,6 +252,8 @@ extension TurnTaker {
 public struct Loudness: Sendable {
     public private(set) var silence = 0.0
     public private(set) var level = 0.0
+    /// Speech quieter than this comes from someone further away.
+    public var background: Double?
     private var minima = [Double](repeating: -52, count: 6), lowest = 0.0, filled = 0.0, smooth: Double?
     public init() {}
     /// `db` is the RMS level of a block that lasts `seconds`.
@@ -236,7 +266,7 @@ public struct Loudness: Sendable {
         let floor = max(-75, min(-20, min(lowest, minima.min() ?? 0)))
         if filled >= 0.5 { minima.removeFirst(); minima.append(lowest); lowest = 0; filled = 0 }
         let above = d - floor
-        if above > 9, d > -58 { silence = 0 } else { silence += seconds }
+        if above > 9, d > -58, d > background ?? -90 { silence = 0 } else { silence += seconds }
         let target = max(0, min(1, (above - 5) / 28))
         level += (target - level) * (target > level ? 0.6 : 0.25)
     }

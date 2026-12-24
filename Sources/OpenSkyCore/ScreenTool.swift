@@ -13,10 +13,13 @@ public protocol Desktop: Sendable {
     func menus(_ app: FrontApp) async throws -> [MenuCommand]
     /// Text read from the picture of the window. Empty where that is not possible or not allowed.
     func sight(_ app: FrontApp) async -> [UINode]
+    /// Whether `sight` is allowed.
+    func sees() async -> Bool
 }
 public extension Desktop {
     func menus(_ app: FrontApp) async throws -> [MenuCommand] { [] }
     func sight(_ app: FrontApp) async -> [UINode] { [] }
+    func sees() async -> Bool { true }
 }
 
 public struct MacDesktop: Desktop {
@@ -29,6 +32,7 @@ public struct MacDesktop: Desktop {
     public func snapshot(_ app: FrontApp) async throws -> UISnapshot { try await reader.snapshot(pid: app.pid, app: app.name) }
     public func window(_ app: FrontApp) async -> Int { await reader.window(pid: app.pid) }
     public func menus(_ app: FrontApp) async throws -> [MenuCommand] { try await reader.menus(pid: app.pid) }
+    public func sees() async -> Bool { Sight.allowed }
     public func sight(_ app: FrontApp) async -> [UINode] { await Sight.read(pid: app.pid) }
     public func perform(_ step: ScreenTool.Step, on node: UINode?) async -> Bool {
         let app = await front()
@@ -75,6 +79,7 @@ public struct MacDesktop: Desktop {
 public struct ScreenTool: Tool {
     public enum Step: Sendable, Equatable {
         case press(Int), double(Int), context(Int), write(Int, String, Bool), key(String), scroll(Int, Int), menu([String]), wait(String, Int)
+        var kind: String { switch self { case .press: "press"; case .double: "double"; case .context: "context"; case .write: "write"; case .key: "key"; case .scroll: "scroll"; case .menu: "menu"; case .wait: "wait" } }
         var target: Int? { switch self { case .press(let i), .double(let i), .context(let i), .write(let i, _, _), .scroll(let i, _): i; case .key, .menu, .wait: nil } }
     }
     let desktop: any Desktop
@@ -135,6 +140,7 @@ public struct ScreenTool: Tool {
         if visual || s.nodes.count(where: \.interactive) < 6 { s.nodes += await desktop.sight(app).filter { n in !s.nodes.contains { $0.label == n.label && abs($0.center.x - n.center.x) < 30 && abs($0.center.y - n.center.y) < 14 } } }
         return s
     }
+    private static func handover() -> SkyError { Trace.event("took_over"); return SkyError(L("Du hast übernommen. Ich habe angehalten.", "You took over, so I stopped."), .declined) }
     /// The person clicked or typed since OpenSky last looked.
     private func tookOver(_ x: ToolContext) async -> Bool { await memory.hands != x.handsOn() }
 
@@ -146,7 +152,9 @@ public struct ScreenTool: Tool {
             do { s = try await view(app, visual: visual) }
             catch let e as SkyError where e.kind == .message { return ToolOutput("\(app.name) is in front but has no open window. Use the menu step (File > New, Window > …) or mac open_app.") }
             await memory.keep(app, s, x.handsOn())
-            return ToolOutput(s.render())
+            // Without this hint the planner presses keys blindly.
+            let sees = await desktop.sees(), blind = !sees && s.nodes.count(where: \.interactive) < 6
+            return ToolOutput(s.render() + (blind ? "\n(This app does not describe its controls, and OpenSky may not read the picture of the window. Use only the menu step or shortcuts you are sure of. Otherwise stop and say that screen recording for OpenSky has to be allowed in the settings of OpenSky under Start.)" : ""))
         }
         if a["action"].string == "menus" {
             return ToolOutput(MenuCommand.render(try await desktop.menus(app), app.name))
@@ -212,8 +220,8 @@ public struct ScreenTool: Tool {
             let front = await desktop.front()
             if front.pid != app.pid {
                 // A person who switches apps wants the Mac back. A program that pushes itself forward does not end the job.
-                if await tookOver(x) { throw SkyError(L("Du hast übernommen. Ich habe angehalten.", "You took over, so I stopped."), .declined) }
-                return ToolOutput("Step \(i + 1) not done, \(front.name) came to the front. Bring \(app.name) back with mac open_app, then look again.")
+                if await tookOver(x) { throw Self.handover() }
+                return ToolOutput("Step \(i + 1) not done, \(front.name) came to the front. Bring \(app.name) back with mac open_app, then look again.").without()
             }
             if case .wait(let text, let seconds) = step {
                 for n in 0..<(seconds * 4) {
@@ -229,22 +237,22 @@ public struct ScreenTool: Tool {
             guard same(await desktop.window(app), old.place) else {
                 current = try await view(app)
                 await memory.keep(app, current, x.handsOn())
-                return ToolOutput("Step \(i + 1) not done, another window of \(app.name) is in front now. Go on only if it is the one the request is about.\n" + current.render())
+                return ToolOutput("Step \(i + 1) not done, another window of \(app.name) is in front now. Go on only if it is the one the request is about.\n" + current.render()).without()
             }
             var node: UINode?
             if let id = step.target, let planned = old.node(id) {
-                guard let n = current.same(as: planned) else { await memory.keep(app, current); return ToolOutput("Step \(i + 1) not done, the control changed. Current state:\n" + current.render()) }
-                guard n.enabled || { if case .scroll = step { true } else { false } }() else { return ToolOutput("Step \(i + 1) not done, \"\(n.label)\" is disabled.\n" + current.render()) }
+                guard let n = current.same(as: planned) else { await memory.keep(app, current); return ToolOutput("Step \(i + 1) not done, the control changed. Current state:\n" + current.render()).without() }
+                guard n.enabled || { if case .scroll = step { true } else { false } }() else { return ToolOutput("Step \(i + 1) not done, \"\(n.label)\" is disabled.\n" + current.render()).without() }
                 if n.secure { throw SkyError(L("Passwortfelder füllst du bitte selbst aus.", "Please fill in password fields yourself."), .declined) }
                 node = n
                 if case .scroll = step {} else { await x.point(n.center, n.label, true) }
             } else if current.nodes.contains(where: { $0.focused && $0.secure }) { throw SkyError(L("Passwortfelder füllst du bitte selbst aus.", "Please fill in password fields yourself."), .declined) }
-            guard hands == x.handsOn(), await desktop.front().pid == app.pid, same(await desktop.window(app), old.place) else { throw SkyError(L("Du hast übernommen. Ich habe angehalten.", "You took over, so I stopped."), .declined) }
+            guard hands == x.handsOn(), await desktop.front().pid == app.pid, same(await desktop.window(app), old.place) else { throw Self.handover() }
             before = current
             guard await desktop.perform(step, on: node) else {
                 let s = try await view(app)
                 await memory.keep(app, s, x.handsOn())
-                return ToolOutput("Step \(i + 1) failed, the control does not respond or is covered. Try another way. State:\n" + s.render())
+                return ToolOutput("Step \(i + 1) failed, the control does not respond or is covered. Try another way. State:\n" + s.render()).without()
             }
             acted.append((step, node))
         }
@@ -279,11 +287,12 @@ public struct ScreenTool: Tool {
                 if !e.counts { effect = e }
             }
         }
+        Trace.event("screen", ["steps": .array(steps.map { .string($0.kind) }), "effect": .string(effect.word), "controls": .int(after.nodes.count(where: \.interactive))])
         await memory.keep(app, after, x.handsOn())
         let label = (commands.last ?? targets.last)?.label.clipped(60) ?? ""
         let name = label.isEmpty ? L("Erledigt", "Done") : label
         if case .missing(let why) = effect {
-            return ToolOutput("Sent, but not confirmed: \(why). Do not claim success and do not blindly repeat it. State:\n" + after.render(), summary: name)
+            return ToolOutput("Sent, but not confirmed: \(why). Do not claim success and do not blindly repeat it. State:\n" + after.render(), summary: name).without()
         }
         if a["last"].bool == true { return .done(name) }
         return ToolOutput("Done. New state:\n" + after.render(), summary: name)

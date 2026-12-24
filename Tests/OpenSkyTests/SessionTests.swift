@@ -90,6 +90,39 @@ private let use = Completion(calls: [ToolCall(id: "a", name: "probe", arguments:
         #expect(await wait { t.phase == .confirm }); t.listener.onAct(.commit("Nein, lieber doch nicht", named: false))
         #expect(await wait { t.phase == .done }); #expect(t.heard == "schick das")
     }
+    private var silent: Completion { Completion(calls: [ToolCall(id: "a", name: "stay_silent", arguments: "{}")]) }
+    /// Talk in the room used to restart the twenty seconds with every sentence.
+    @Test func backgroundTalkDoesNotKeepItListening() async {
+        Session.followTime = 1.2; Session.addressed = { _, _ in true }; defer { Session.followTime = 20; Session.addressed = nil }
+        let s = session([use] + Array(repeating: silent, count: 9)); s.submit("mach an", overheard: false)
+        #expect(await wait { s.phase == .done && s.open }); let start = Date()
+        for _ in 0..<2 { s.listener.onAct(.commit("Hast du das gesehen", named: false)); try? await Task.sleep(for: .milliseconds(300)) }
+        #expect(await wait { !s.open }); #expect(Date().timeIntervalSince(start) < 2)
+    }
+    @Test func threeForeignSentencesEndTheConversation() async {
+        Session.addressed = { _, _ in false }; defer { Session.addressed = nil }
+        let s = session([use]); s.submit("mach an", overheard: false); #expect(await wait { s.phase == .done && s.open })
+        for i in 0..<3 { #expect(s.open); s.listener.onAct(.commit("Satz \(i) an jemand anderen", named: false)); try? await Task.sleep(for: .milliseconds(80)) }
+        #expect(!s.open)
+    }
+    @Test func notUnderstandingAsksOnlyOnce() async {
+        let s = session([silent, silent]); s.submit("wollemops", overheard: false); #expect(await wait { s.phase == .answer })
+        s.listener.onAct(.commit("und dann kam der Bus", named: false)); #expect(await wait { s.phase == .idle })
+    }
+    @Test func stopListeningEndsTheConversation() async {
+        for (words, named) in [("Hör auf zuzuhören.", false), ("Hör auf zuzuhören", true), ("Das war nicht für dich", false)] {
+            let s = session([use]); s.submit("mach an", overheard: false); #expect(await wait { s.phase == .done && s.open })
+            s.listener.onAct(.commit(words, named: named)); #expect(!s.open && s.phase == .done, "\(words)"); #expect(await wait { s.phase == .idle && !s.open })
+        }
+        // It also ends a running request, and a question counts as refused.
+        let s = session([use], asks: true); s.submit("schick das", overheard: false); #expect(await wait { s.phase == .confirm })
+        s.listener.onAct(.commit("Hör auf zuzuhören", named: false)); try? await Task.sleep(for: .milliseconds(100)); #expect(s.text != "fertig" && !s.open)
+    }
+    @Test func roomTalkDoesNotAnswerAQuestion() async {
+        let s = session([use], asks: true); s.submit("schick das", overheard: false); #expect(await wait { s.phase == .confirm })
+        s.listener.onAct(.commit("Das hat er mir aber gestern gar nicht so erzählt", named: false)); #expect(s.phase == .confirm)
+        s.answerConsent(false)
+    }
     @Test func aCorrectionReplacesTheRunningRequest() async {
         Session.addressed = { s, _ in !s.contains("Mama") }; defer { Session.addressed = nil }
         let s = session([Completion(text: "rot"), Completion(text: "grün")], .milliseconds(400)); s.submit("mach das rote Licht an", overheard: false)

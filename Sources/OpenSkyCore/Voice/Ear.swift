@@ -18,7 +18,10 @@ public final class Ear: @unchecked Sendable {
     private var reader: Task<Void, Never>?
     private var converter: AVAudioConverter?
     private var format: AVAudioFormat?
-    private var loudness = Loudness()
+    private var loudness = Loudness(), trace = VoiceTrace()
+    /// Speech below this level belongs to the background and does not keep a sentence open. Use it on the queue that calls `push`.
+    public var background: Double? { didSet { loudness.background = background } }
+    public func voice(from: Double, to: Double) -> Voice? { trace.voice(from: from, to: to) }
     private var position = 0.0
     private var held: [AVAudioPCMBuffer] = [], holding = false
     /// While nobody talks to OpenSky, silence is not analysed at all. That keeps idle use near zero.
@@ -80,6 +83,7 @@ public final class Ear: @unchecked Sendable {
     private func convert(_ buffer: AVAudioPCMBuffer, _ conv: AVAudioConverter, _ format: AVAudioFormat, _ feed: AsyncStream<AnalyzerInput>.Continuation) {
         let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
         position += seconds
+        if let x = buffer.floatChannelData?[0] { trace.add(x, count: Int(buffer.frameLength), rate: buffer.format.sampleRate, at: position) }
         let room = AVAudioFrameCount(seconds * format.sampleRate) + 64
         guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: room) else { return }
         var used = false, error: NSError?
@@ -109,8 +113,9 @@ public enum Attention {
     Examples: "And in Boston" → yes. "More of that" → yes. "Read it to me" → yes. "The blue one" → yes. "Go get the kids" → no. "He is coming tomorrow" → no. "And what did you do today" → no.
     """) }
     /// `nil` means the local model is not available on this Mac.
-    public static func addressed(_ speech: String, context: String) async -> Bool? {
-        if continues(speech, context: context) { return true }
+    /// `strict` is for rooms where other people were already heard talking.
+    public static func addressed(_ speech: String, context: String, strict: Bool = false) async -> Bool? {
+        if !strict, continues(speech, context: context) { return true }
         return await OnDevice.shared.judge(rules, L("Letzter Austausch: ", "Last exchange: ") + (context.isEmpty ? L("keiner", "none") : context.clipped(400)) + "\n" + L("Neue Äußerung: ", "New utterance: ") + speech.clipped(400))
     }
     /// Follow-ups that leave little doubt: short, about the matter, and without anything people say to each other.
@@ -157,7 +162,9 @@ public enum Attention {
     /// Only a whole utterance that is nothing but a yes counts. "Mach das Licht aus" must never approve something else.
     public static func consent(_ s: String) -> Bool? {
         let w = s.words
-        if !Set(w).isDisjoint(with: ["nein", "nicht", "stopp", "stop", "abbrechen", "no", "cancel", "dont", "lieber", "warte", "halt", "nee", "ne"]) { return false }
+        let refusal = !Set(w).isDisjoint(with: ["nein", "nicht", "stopp", "stop", "abbrechen", "no", "cancel", "dont", "lieber", "warte", "halt", "nee", "ne"])
+        // "Das habe ich dir doch nicht gesagt, oder" is talk in the room. An answer is short or starts with the no.
+        if refusal { return w.count <= 5 || ["nein", "nee", "ne", "no", "stopp", "stop", "abbrechen", "cancel"].contains(w[0]) ? false : nil }
         let core = w.filter { !["bitte", "gerne", "please", "doch", "mal"].contains($0) }.joined(separator: " ")
         return yes.contains(core) ? true : nil
     }
