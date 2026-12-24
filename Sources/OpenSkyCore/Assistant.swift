@@ -80,7 +80,7 @@ public actor Assistant {
     - Small talk is fine. Be warm and brief.
 
     Listening
-    - If a request is marked [overheard], it came without the wake word. Unless it is clearly meant for you, call stay_silent.
+    - [overheard] marks a follow-up without the wake word. A check on the Mac already found it is probably for you. Anything that continues the last exchange ("und das mal zwei", "und morgen?", "heller") is for you: answer it. Call stay_silent only if it is clearly talk between people.
     - Fragments, talk between people, quotes, and background media: call stay_silent.
     - When the person ends the conversation ("danke, das war's"), call end_conversation.
 

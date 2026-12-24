@@ -30,10 +30,10 @@ Measured on an M5 with DeepSeek V4.1 Flash through OpenRouter:
 
 | | |
 |---|---|
-| End of speech to first text or finished action | about 0.5 to 0.85 s |
-| Planning, single step | 447 ms median, 590 ms at the 90th percentile |
+| End of speech to first text or finished action | 0.6 s median in spoken test dialogs, longer when a search or several steps are needed |
+| Planning, single step | 420 to 450 ms median, 490 to 590 ms at the 90th percentile |
 | Prompt tokens served from cache | 96 % |
-| Cost per request | about $0.00006 |
+| Cost per request | about $0.00005 to $0.00006 |
 | Idle | about 0.5 % of one core, 19 MB, measured with a silent audio source |
 
 How: connections stay open, the prompt prefix never changes, planning starts before you finish, a finished action needs no second model call, and sentences that worked before run without the model at all. A monthly limit (default $2) stops surprises.

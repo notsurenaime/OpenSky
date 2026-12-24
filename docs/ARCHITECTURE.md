@@ -25,6 +25,12 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 
 **Animations belong to the window server.** The logo is built from Core Animation layers. The app process sleeps while it moves, and silence is not sent to the recogniser while nobody talks to OpenSky.
 
+## Known limits
+
+- Apple's fast recogniser works in blocks of about a second. In 1 of 32 measured alignments the last short word was lost. OpenSky then asks again instead of guessing.
+- With synthetic voices, “Pixel” was recognised in 9 of 9 cases and “OpenSky” in 8 of 9. Other names can be added, but test them first with `opensky-cli voices`.
+- Spoken replies have an echo guard based on text. There is no acoustic echo cancellation.
+
 ## Testing
 
 ```sh
