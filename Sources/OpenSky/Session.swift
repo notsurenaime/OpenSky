@@ -55,8 +55,11 @@ import OpenSkyCore
         speaker.onChange = { [weak self] on in MainActor.assumeIsolated { self?.voiceChanged(on) } }
         Task { [weak self, engine] in await engine.timers.start { t in Task { @MainActor in self?.ring(t) } } }
     }
+    /// Set only when the microphone is allowed but does not work.
+    static func trouble(_ s: Listener.State) -> String? { switch s { case .silent, .failed: explain(s); default: nil } }
     static func explain(_ s: Listener.State) -> String {
         switch s {
+        case .silent: L("Das Mikrofon liefert nur Stille. Ist es stummgeschaltet oder der Deckel zu?", "The microphone only delivers silence. Is it muted or the lid closed?")
         case .denied: L("Das Mikrofon ist nicht freigegeben.", "Microphone access is off.")
         case .failed(let t): L("Mikrofon: ", "Microphone: ") + t
         default: L("Das Mikrofon ist aus.", "The microphone is off.")

@@ -121,8 +121,8 @@ private struct SetupPage: View {
                 StatusRow(title: L("Sprachmodell", "Language model"), detail: hasKey ? L("Der Schlüssel liegt im Schlüsselbund.", "The key is in your keychain.") : L("OpenSky plant über OpenRouter. Trag deinen Schlüssel ein; er bleibt im Schlüsselbund.", "OpenSky plans through OpenRouter. Enter your key; it stays in the keychain."), light: hasKey ? .good : .off) {
                     if !hasKey { KeyField(key: $key) { save() } }
                 }
-                let mic = Permissions.microphone
-                StatusRow(title: L("Mikrofon", "Microphone"), detail: L("Die Sprache wird auf diesem Mac erkannt. Es werden keine Aufnahmen gespeichert.", "Speech is recognised on this Mac. No recordings are kept."), light: mic == .authorized ? .good : mic == .denied ? .bad : .off) {
+                let mic = Permissions.microphone, trouble = Session.trouble(app.session.mic)
+                StatusRow(title: L("Mikrofon", "Microphone"), detail: mic == .authorized && trouble != nil ? trouble! : L("Die Sprache wird auf diesem Mac erkannt. Es werden keine Aufnahmen gespeichert.", "Speech is recognised on this Mac. No recordings are kept."), light: mic == .authorized ? (trouble == nil ? .good : .bad) : mic == .denied ? .bad : .off) {
                     if mic == .notDetermined { Button(L("Erlauben", "Allow")) { app.session.listenForWake() } }
                     else if mic != .authorized { Button(L("Systemeinstellungen", "System Settings")) { Permissions.open("Microphone") } }
                 }

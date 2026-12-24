@@ -39,30 +39,30 @@ enum Microphones {
 
 /// Microphone, recogniser and turn taking. Everything runs on its own queue. Decisions arrive on the main thread.
 final class Listener: @unchecked Sendable {
-    enum State: Equatable { case off, starting, on, denied, failed(String) }
+    enum State: Equatable { case off, starting, on, silent, denied, failed(String) }
     var onAct: (TurnTaker.Act) -> Void = { _ in }
     var onLevel: (Double) -> Void = { _ in }
     var onState: (State) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "dev.opensky.listener", qos: .userInteractive)
-    private var engine: AVAudioEngine?, sink: AVAudioSinkNode?, ear: Ear?
+    private var capture: Capture?, ear: Ear?
     private var taker = TurnTaker(wake: WakeWord(Settings.current.wakeWords))
     private var position = 0.0, wantsLevel = false, lastLevel = 0.0, generation = 0, failures = 0
     private(set) var state: State = .off
-    private var watch: NSObjectProtocol?
     private let clock = NSLock()
     private var _voice = Date.distantPast
     /// When the person was last heard speaking.
     var lastVoice: Date { clock.withLock { _voice } }
     private var gather: AVAudioPCMBuffer?
-    private var pending = false, received = 0, restarts = 0, restarted = Date.distantPast
+    private var pending = false, received = 0, sounded = false, hints: [String] = [], observing = false
     /// Set while a recording takes the place of the microphone. Only then is every word written to the journal.
     private var simulated = false
 
     func start(hints: [String]) {
         queue.async { [self] in
-            generation += 1; let g = generation; pending = false
-            tearDown(); set(.starting)
+            generation += 1; let g = generation; self.hints = hints
+            tearDown(); observe()
+            if failures < Self.patience { set(.starting) }
             // A restart in the middle of a turn keeps the turn. The new audio stream starts at zero.
             let m = taker.mode
             position = 0; taker = TurnTaker(wake: WakeWord(Settings.current.wakeWords))
@@ -86,74 +86,72 @@ final class Listener: @unchecked Sendable {
     } }
 
     private func set(_ s: State) { state = s; Trace.event("microphone", ["state": .string("\(s)".clipped(80))]); DispatchQueue.main.async { self.onState(s) } }
+    private static let patience = 5
     private func fail(_ g: Int, _ text: String, _ hints: [String]) {
         guard g == generation else { return }
         Trace.event("listener_failed", ["message": .string(text)])
         tearDown(); failures += 1
-        guard failures < 5 else { set(.failed(text)); return }
-        queue.asyncAfter(deadline: .now() + Double(failures) * 0.8) { [self] in if g == generation { start(hints: hints) } }
+        if failures == Self.patience { set(.failed(text)) }
+        // It never gives up for good: a microphone may come back at any time.
+        queue.asyncAfter(deadline: .now() + (failures < Self.patience ? Double(failures) * 0.8 : 30)) { [self] in if g == generation { start(hints: hints) } }
     }
     private func tearDown() {
-        if let watch { NotificationCenter.default.removeObserver(watch) }; watch = nil
-        engine?.stop(); engine = nil; sink = nil; ear?.stop(); ear = nil; gather = nil
+        capture?.stop(); capture = nil; ear?.stop(); ear = nil; gather = nil
     }
 
     private func makeEar(_ g: Int, _ hints: [String]) -> Ear {
         Ear(language: Settings.language, hints: hints) { [weak self] e in self?.queue.async { self?.take(e, g, hints) } }
     }
     private func open(_ g: Int, _ hints: [String]) async throws {
-        let engine = AVAudioEngine(), input = engine.inputNode
-        if let d = Microphones.choose(), let unit = input.audioUnit {
-            var n = d.number
-            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &n, UInt32(MemoryLayout<AudioDeviceID>.size))
-        }
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0, let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false) else {
+        guard let d = Microphones.choose(), let capture = Capture(d.number, queue: queue, changed: { [weak self] in self?.changed() }) else {
             throw SkyError(L("Kein Mikrofon gefunden.", "No microphone found."))
         }
         let ear = makeEar(g, hints)
-        try await ear.start(mono)
-        // A sink delivers small blocks. A tap would add up to 100 ms before the end of speech is noticed.
-        let chunk = AVAudioFrameCount(mono.sampleRate * 0.03)
-        let sink = AVAudioSinkNode { [weak self] _, frames, list in
-            let l = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
-            guard let data = l.first?.mData, let b = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: frames) else { return noErr }
-            let stride = Int(l[0].mNumberChannels), from = data.assumingMemoryBound(to: Float.self), to = b.floatChannelData![0]
-            for i in 0..<Int(frames) { to[i] = from[i * stride] }
-            b.frameLength = frames
-            self?.queue.async { self?.collect(b, chunk, g) }
-            return noErr
-        }
-        engine.attach(sink); engine.connect(input, to: sink, format: format)
-        engine.prepare(); try engine.start()
+        try await ear.start(capture.format)
         queue.async { [self] in
-            guard g == generation else { engine.stop(); ear.stop(); return }
-            self.engine = engine; self.sink = sink; self.ear = ear; position = 0
+            guard g == generation else { capture.stop(); ear.stop(); return }
+            self.capture = capture; self.ear = ear; position = 0; sounded = false
             ear.dozing = taker.mode == .asleep
-            watch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-                self?.queue.async { self?.reconfigure(g, hints) }
-            }
-            set(.on)
-            queue.asyncAfter(deadline: .now() + 30) { [self] in if g == generation { failures = 0 } }
+            let chunk = AVAudioFrameCount(capture.format.sampleRate * 0.03)
+            do { try capture.start { [weak self] b in self?.queue.async { self?.collect(b, chunk, g) } } } catch { fail(g, error.localizedDescription, hints); return }
+            supervise(g, since: received, checks: 0)
         }
     }
-    /// Devices were plugged in or removed. Setting up the microphone can report a change itself, and headphones report several
-    /// in a row, so quick repeats wait longer and a stream that still delivers sound is left alone.
-    private func reconfigure(_ g: Int, _ hints: [String]) {
-        guard g == generation, !pending else { return }
+    /// A stream can stop without any error. Only arriving sound counts as a working microphone.
+    private func supervise(_ g: Int, since before: Int, checks: Int) {
+        queue.asyncAfter(deadline: .now() + 3) { [self] in
+            guard g == generation, capture != nil else { return }
+            if received == before { fail(g, L("Es kommt kein Ton an.", "No sound arrives."), hints); return }
+            if checks == 2, !sounded, state == .on { set(.silent) }
+            if checks == 10 { failures = 0 }
+            supervise(g, since: received, checks: checks + 1)
+        }
+    }
+    /// Another microphone may be the right one now, or the current one changed. Headphones report several changes in a row.
+    private func changed() {
+        guard !pending, state != .off, state != .denied, !simulated else { return }
         pending = true
-        let quick = Date().timeIntervalSince(restarted) < 6
-        restarts = quick ? restarts + 1 : 0
-        let before = received
-        queue.asyncAfter(deadline: .now() + min(6, 0.5 * pow(2, Double(restarts)))) { [self] in
+        queue.asyncAfter(deadline: .now() + 0.4) { [self] in
             pending = false
-            guard g == generation, received <= before || engine?.isRunning != true else { return }
-            restarted = Date(); start(hints: hints)
+            guard state != .off, state != .denied else { return }
+            if let capture, capture.valid, Microphones.choose()?.number == capture.device { return }
+            Trace.event("microphone_changed"); start(hints: hints)
+        }
+    }
+    private func observe() {
+        guard !observing else { return }
+        observing = true
+        for s in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
+            var a = AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, queue) { [weak self] _, _ in self?.changed() }
         }
     }
     private func collect(_ b: AVAudioPCMBuffer, _ chunk: AVAudioFrameCount, _ g: Int) {
         guard g == generation, let ear else { return }
         received += 1
+        // Exact zeros come from a muted or blocked microphone. A quiet room is never exactly zero.
+        if !sounded, let x = b.floatChannelData?[0], (0..<Int(b.frameLength)).contains(where: { x[$0] != 0 }) { sounded = true; set(.on) }
+        else if state == .starting { set(.on) }
         if gather == nil { gather = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: chunk + 8192) }
         guard let all = gather else { return }
         let room = min(b.frameLength, all.frameCapacity - all.frameLength)
