@@ -8,6 +8,7 @@ if arguments.first == "--icon", arguments.count > 1 {
 }
 if arguments.first == "--moods", arguments.count > 1 {
     // A contact sheet of the logo in every state, on light and dark, for design review.
+    MarkView.still = true
     let moods: [Mood] = [.idle, .muted, .attentive, .listening, .thinking, .speaking, .done, .confirm, .error], n = 150
     let c = CGContext(data: nil, width: n * moods.count, height: n * 2 + 60, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     for row in 0..<2 {
@@ -19,7 +20,8 @@ if arguments.first == "--moods", arguments.count > 1 {
         }
     }
     for (k, size) in [16, 22, 32, 44].enumerated() { c.setFillColor(CGColor(gray: 0.97, alpha: 1)); if k == 0 { c.fill(CGRect(x: 0, y: n * 2, width: 600, height: 60)) }
-        LogoShape.draw(c, CGRect(x: 20 + k * 70, y: n * 2 + 8, width: size, height: size), ring: .black, dot: .black) }
+        LogoShape.draw(c, CGRect(x: 20 + k * 70, y: n * 2 + 8, width: size, height: size), muted: false, color: .black)
+        LogoShape.draw(c, CGRect(x: 700 + k * 70, y: n * 2 + 8, width: size, height: size), muted: true, color: .white) }
     // Numbers on controls.
     MainActor.assumeIsolated { for (k, i) in [1, 7, 12, 48].enumerated() { let b = NumberBoard.chip(i, CGPoint(x: 330 + k * 50, y: 40), NSScreen.screens[0]); c.saveGState(); c.translateBy(x: b.frame.minX, y: b.frame.minY + 300); b.render(in: c); c.restoreGState() } }
     try NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: arguments[1])); exit(0)

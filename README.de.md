@@ -18,6 +18,7 @@ Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky 
 ## Gespräch
 
 - **Es wartet auf den Gedanken, nicht auf eine feste Pause.** Bei „Stell den Timer auf …“ hört es weiter zu, bei „Mach das Licht aus“ legt es los.
+- **Hört auf „OpenSky“ und auf „Sky“.** Sätze über den Fernsehsender („Sky Sport zeigt …“) lösen nichts aus.
 - **Nachfragen ohne Rufnamen.** Nach einer Antwort entscheidet ein Modell auf deinem Mac, ob du OpenSky meinst oder jemanden im Raum.
 - **Jederzeit unterbrechen.** Sag „Stopp“, gib einen neuen Auftrag, klick oder drück zweimal Esc.
 - **Korrekturen zählen.** „Nein, fünfzehn“ ändert den Timer von eben. Läuft ein Auftrag noch, braucht „Nein, das grüne“ keinen Rufnamen.

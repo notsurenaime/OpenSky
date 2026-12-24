@@ -54,7 +54,7 @@ public struct SettingsFile: Codable, Sendable, Equatable {
     public var servers: [ServerConfig] = []
     public var homeAssistantURL: String = ""
     public var searchURL: String = ""
-    public var wakeWords: [String] = ["OpenSky"]
+    public var wakeWords: [String] = ["OpenSky", "Sky"]
     public var wakeEnabled = true
     public var continuous = false
     public var speakReplies = false

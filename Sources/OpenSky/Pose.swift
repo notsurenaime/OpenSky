@@ -7,7 +7,7 @@ import SwiftUI
 /// `OpenSky --pose <folder> [light|dark]`
 @MainActor enum Pose {
     static func start(_ d: AppDelegate, _ a: [String]) {
-        NSApp.setActivationPolicy(.prohibited)
+        NSApp.setActivationPolicy(.prohibited); MarkView.still = true
         let dir = URL(fileURLWithPath: a[1]), dark = a.contains("dark"), look = NSAppearance(named: dark ? .darkAqua : .aqua)!
         NSApp.appearance = look
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -29,13 +29,14 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 
 **Home Assistant is mirrored.** One WebSocket keeps all states current. After a change OpenSky waits for the device to report the new state.
 
-**Animations belong to the window server.** The logo is built from Core Animation layers. The app process sleeps while it moves, and silence is not sent to the recogniser while nobody talks to OpenSky.
+**Nothing is drawn without a reason.** The logo is a glass lens that a small Metal shader draws ([Lens.swift](../Sources/OpenSky/Lens.swift)). Frames are drawn only while someone talks, a task runs or the lens is still settling. At rest the last frame stands and the app sleeps. Silence is not sent to the recogniser while nobody talks to OpenSky.
 
 ## Known limits
 
 - Apple's fast recogniser works in blocks of about a second. In 1 of 32 measured alignments the last short word was lost. OpenSky then asks again instead of guessing.
 - “OpenSky” is matched by sound, because recognisers spell it in many ways. The robotic system voices are still misheard often. “Pixel” is easier to recognise. Other names can be added, but test them first with `opensky-cli voices`.
 - In loud steady noise (speech about 12 dB louder) one of four test sentences lost its wake word. Quieter fans and hum caused no misses.
+- “Sky” alone was recognised in 33 of 36 synthetic German recordings. Of 16 unrelated sentences one was taken for a call: “Ski, Snowboard und Schlitten …”.
 - A correction without the wake word is judged on the Mac. With 43 test sentences, 22 of 23 corrections were accepted and 16 of 20 remarks to other people were ignored.
 - Spoken replies have an echo guard based on text. There is no acoustic echo cancellation.
 

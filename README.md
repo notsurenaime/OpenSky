@@ -20,6 +20,7 @@ Say “OpenSky, make the living room cosy and play some soft jazz”. It starts 
 ## Conversation
 
 - **It waits for the thought, not for a fixed pause.** “Set a timer for …” keeps listening. “Turn off the light” is done.
+- **Answers to “OpenSky” and to “Sky”.** Talk about the TV channel (“Sky Sport shows …”) does not start it.
 - **Follow up without the wake word.** After a reply, a model on your Mac decides whether you mean OpenSky or the person next to you.
 - **Interrupt any time.** Say “stop”, give a new order, click, or press Esc twice.
 - **Corrections count.** “No, fifteen” changes the timer you just set. While a request is still running, “no, the green one” needs no wake word either.

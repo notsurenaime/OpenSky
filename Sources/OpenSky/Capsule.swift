@@ -3,7 +3,7 @@ import AppKit
 import OpenSkyCore
 import SwiftUI
 
-/// The one visible element: a small glass disc that opens into a capsule when there is something to say.
+/// The one visible element: a small glass lens that opens into a capsule when there is something to say.
 struct CapsuleView: View {
     @Bindable var session: Session
     var growUp = false
@@ -29,13 +29,13 @@ struct CapsuleView: View {
     var body: some View {
         HStack(alignment: long ? .top : .center, spacing: 0) {
             Mark(mood: session.mood, level: session.level)
-                .frame(width: 26, height: 26).padding(expanded ? 8 : 7)
-            if expanded { content.padding(.trailing, 16).padding(.leading, 2).transition(calm ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))) }
+                .frame(width: 48, height: 48).padding(.vertical, long ? 2 : 0).padding(.leading, expanded ? 3 : 0)
+            if expanded { content.padding(.trailing, 18).padding(.leading, 5).transition(calm ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))) }
         }
-        .frame(minHeight: 40)
+        .frame(minHeight: 48)
         .fixedSize(horizontal: false, vertical: true)
-        .contentShape(.rect(cornerRadius: 21))
-        .modifier(Surface(radius: long ? 22 : 21, flat: flat))
+        .contentShape(.rect(cornerRadius: 24))
+        .modifier(Surface(radius: 24, flat: flat, on: expanded))
         .onHover { session.hovering = $0 }
         .accessibilityElement(children: .contain).accessibilityLabel("OpenSky")
         .animation(calm ? .easeOut(duration: 0.12) : spring, value: session.phase)
@@ -82,11 +82,11 @@ struct CapsuleView: View {
 }
 
 private struct Surface: ViewModifier {
-    var radius: CGFloat, flat: Bool
+    var radius: CGFloat, flat: Bool, on: Bool
     @Environment(\.colorScheme) private var scheme
     func body(content: Content) -> some View {
-        if flat { content.background(scheme == .dark ? Color(white: 0.16, opacity: 0.86) : Color(white: 1, opacity: 0.72), in: .rect(cornerRadius: radius)).overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(.white.opacity(scheme == .dark ? 0.12 : 0.6))) }
-        else { content.glassEffect(.regular, in: .rect(cornerRadius: radius)) }
+        if flat && !on { content } else if flat { content.background(scheme == .dark ? Color(white: 0.16, opacity: 0.86) : Color(white: 1, opacity: 0.72), in: .rect(cornerRadius: radius)).overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(.white.opacity(scheme == .dark ? 0.12 : 0.6))) }
+        else { content.glassEffect(on ? .regular : .identity, in: .rect(cornerRadius: radius)) }
     }
 }
 
@@ -121,7 +121,7 @@ private struct SourceRow: View {
 @MainActor final class CapsulePanel: NSPanel {
     private let session: Session
     private let host: Host
-    private var shrink: DispatchWorkItem?, size = CGSize(width: 40, height: 40), grip: (NSPoint, NSPoint)?
+    private var shrink: DispatchWorkItem?, size = CGSize(width: 48, height: 48), grip: (NSPoint, NSPoint)?
     var onMenu: (NSEvent, NSView) -> Void = { _, _ in }
     private let margin: CGFloat = 12
     /// Horizontal centre and top edge as fractions of the visible screen.
@@ -188,7 +188,7 @@ private struct SourceRow: View {
         // Extra room lets the spring overshoot.
         let w = s.width + margin * 2 + 24, h = s.height + margin * 2 + 12
         let cx = min(max(full.minX + full.width * spot.x, full.minX + s.width / 2 + 8), full.maxX - s.width / 2 - 8)
-        let edge = growUp ? max(v.minY, v.minY + (top - v.minY) * spot.y - 40 - margin) : v.minY + (top - v.minY) * spot.y
+        let edge = growUp ? max(v.minY, v.minY + (top - v.minY) * spot.y - 48 - margin) : v.minY + (top - v.minY) * spot.y
         let r = NSRect(x: (cx - w / 2).rounded(), y: (growUp ? edge : edge - h).rounded(), width: w.rounded(), height: h.rounded())
         if r != frame { setFrame(r, display: true) }
     }
@@ -204,7 +204,7 @@ private struct SourceRow: View {
         guard moved else { if session.phase == .idle || session.timerRinging != nil { session.toggle() }; return }
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? self.screen else { return }
         let v = screen.visibleFrame, full = screen.frame, top = full.maxY - max(screen.safeAreaInsets.top, full.maxY - v.maxY) + 6
-        var x = (frame.midX - full.minX) / full.width, y = ((growUp ? frame.minY + margin + 40 + margin : frame.maxY) - v.minY) / (top - v.minY)
+        var x = (frame.midX - full.minX) / full.width, y = ((growUp ? frame.minY + margin + 48 + margin : frame.maxY) - v.minY) / (top - v.minY)
         if abs(x - 0.5) < 0.03 { x = 0.5 }
         if y > 0.95 { y = 1 }
         grip = nil; spot = CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0.05), 1)); refreshRoot(); place()

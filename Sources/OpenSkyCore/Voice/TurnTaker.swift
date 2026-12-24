@@ -3,13 +3,17 @@ import Foundation
 
 /// Finds the wake phrase in a transcript. Recognisers spell unusual names in many ways, so each phrase knows its look-alikes.
 public struct WakeWord: Sendable, Equatable {
-    public static let choices = ["OpenSky", "Pixel", "Computer"]
+    public static let choices = ["OpenSky", "Sky", "Pixel", "Computer"]
     static let spellings: [String: [String]] = [
 // By sound: o + p/b/f + n, then s + k + a bright vowel. "Oppen Sky", "Ofen Ski", "Oben ist Sky", "Hopen Skai".
         "OpenSky": [#"(?:(?:h?o+h?[\s-]?[pbf]{1,2}[aeiu]?n{1,2}e?|ohne)(?: ist)?|oh?)[\s,-]*s(?:k|c|g|kk|ck)(?:y|i|ie|ai|ei|ey|ye|ype|ies|ys)"#, #"open[\s-]?(?:c|sie)"#],
+        // Also a TV brand, see `isBrand` and `isAboutSky`. "Ski" is a mishearing only when a comma follows.
+        "Sky": [#"s[kc](?:y|ye|ai|ay|ei|ey)(?!\s+(?:"# + brand + #")\b)"#, #"ski(?=\s*,)"#, #"(?<=hey |hi |high )ski"#],
         "Pixel": ["pi(?:x|xx|cks|ks|ggs)[ae]?ll?s?"],
         "Computer": ["computer"],
     ]
+    private static let brand = "sports?|go|tickets?|news|cinema|atlantic|one|q|stream|deutschland|abo|receiver|box|kunden?|bundesliga|originals?"
+    private static let filler = #"(?:(?:ok|okay|also|äh|ähm|so|na|und|ja|hallo|hey|hi|high)[\s,]+)?"#
     private let expression: NSRegularExpression
     public let phrases: [String]
     public init(_ phrases: [String]) {
@@ -17,7 +21,7 @@ public struct WakeWord: Sendable, Equatable {
         self.phrases = known
         let p = known.flatMap { Self.spellings[$0] ?? [NSRegularExpression.escapedPattern(for: $0).replacingOccurrences(of: "\\ ", with: "[\\s,-]+").replacingOccurrences(of: " ", with: "[\\s,-]+")] }.joined(separator: "|")
         // Only at the start of an utterance or right after a short filler, never in the middle of a sentence.
-        expression = try! NSRegularExpression(pattern: "(?:^|[.!?]\\s+)(?:(?:ok|okay|also|äh|ähm|so|na|und|ja|hallo)[\\s,]+)?(?:\(p))(?![\\p{L}\\p{N}])[\\s,.!?:;-]*", options: [.caseInsensitive])
+        expression = try! NSRegularExpression(pattern: "(?:^|[.!?]\\s+)\(Self.filler)(?:\(p))(?![\\p{L}\\p{N}])[\\s,.!?:;-]*", options: [.caseInsensitive])
     }
     /// The words after the wake phrase, or nil if it was not said.
     public func tail(_ s: String) -> String? {
@@ -25,6 +29,10 @@ public struct WakeWord: Sendable, Equatable {
         guard let m = expression.matches(in: t, range: NSRange(t.startIndex..., in: t)).last, let r = Range(m.range, in: t) else { return nil }
         return String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    /// "Sky Sport zeigt …": the first word sounded like a call, the next one shows that the channel is meant.
+    func isBrand(_ s: String) -> Bool { phrases.contains("Sky") && s.range(of: "^\(Self.filler)s[kc](?:y|ai|ei|ey)\\s+(?:\(Self.brand))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+    /// "Sky hat die Rechte" talks about the channel. With a question mark it is a question for OpenSky after all.
+    func isAboutSky(_ s: String) -> Bool { phrases.contains("Sky") && s.range(of: "^\(Self.filler)s[kc](?:y|ai|ei|ey)\\s+(?:hat|hatte|zeigt|kostet|überträgt|bringt|gehört|und|oder|has|shows|costs|and|or)\\b", options: [.regularExpression, .caseInsensitive]) != nil }
     public static func == (a: WakeWord, b: WakeWord) -> Bool { a.phrases == b.phrases }
 }
 
@@ -51,6 +59,8 @@ public struct TurnTaker: Sendable {
     private var latest = "", latestAt = 0.0
     /// Where the name was heard, and how many words it took.
     private var call: (start: Double, words: Int)?
+    /// The sentence may be about the TV channel.
+    private var doubtful = false
 
     public init(wake: WakeWord) { self.wake = wake }
 
@@ -62,7 +72,7 @@ public struct TurnTaker: Sendable {
     }
     private mutating func clear(_ at: Double) {
         settled = []; floating = ""; named = false; ignoreBefore = max(ignoreBefore, at)
-        lastText = ""; anticipated = ""; asked = -1; opened = at; call = nil
+        lastText = ""; anticipated = ""; asked = -1; opened = at; call = nil; doubtful = false
     }
     public var text: String { (settled + [floating]).filter { !$0.isEmpty }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -83,10 +93,11 @@ public struct TurnTaker: Sendable {
         /// Now and then the final wording collapses to a fragment. Then the running wording was right.
         func best(_ x: String) -> String { final && covers && floating.words.count >= 3 && x.words.count * 2 < floating.words.count ? floating : x }
         var acts: [Act] = []
+        if let call, abs(start - call.start) < 0.3, wake.isBrand(s) { clear(end); mode = .asleep; return [.dismiss] }
         if let tail = wake.tail(([settled.last ?? ""] + [s]).filter { !$0.isEmpty }.joined(separator: " ")) ?? wake.tail(s) {
             // Everything before the wake phrase belongs to someone else.
             if !named || mode == .asleep { acts.append(.wake) }
-            named = true
+            named = true; doubtful = wake.isAboutSky(s)
             call = (start, max(0, s.words.count - tail.words.count))
             let tail = best(Self.tidy(tail))
             settled = final ? [tail].filter { !$0.isEmpty } : []
@@ -134,15 +145,17 @@ public struct TurnTaker: Sendable {
             if mode == .listening, now - max(opened, spokenUntil) > 7, silence > 1 { return [.dismiss] }
             return []
         }
+        let about = doubtful && t.last != "?"
         var acts: [Act] = []
         // The recogniser works in chunks. Until its results reach the end of what was said, words may still be missing.
         let covered = spokenUntil >= now - silence - 0.1, settledText = floating.isEmpty && covered
         if silence >= 0.16, !settledText, now - asked >= 0.2 { asked = now; acts.append(.finalize) }
-        if silence >= 0.2, anticipated != t, covered || silence >= 0.6, Self.complete(t) || silence >= 0.6 { anticipated = t; acts.append(.anticipate(t, named: named)) }
+        if silence >= 0.2, !about, anticipated != t, covered || silence >= 0.6, Self.complete(t) || silence >= 0.6 { anticipated = t; acts.append(.anticipate(t, named: named)) }
         let wait = Self.patience(t, named: named) + (covered ? (floating.isEmpty ? 0 : 0.2) : 0.6)
         if silence >= wait {
             let n = named
             clear(max(now - silence + 0.05, spokenUntil))
+            if about { mode = .asleep; return [.dismiss] }
             acts.append(.commit(t, named: n))
         }
         return acts
@@ -197,7 +210,7 @@ extension TurnTaker {
     }
     /// A goodbye ends the conversation locally.
     public static func isFarewell(_ s: String) -> Bool {
-        let w = s.words.filter { !["pixel", "opensky", "okay", "ok", "gut", "alles", "klar", "super", "dir", "erstmal", "so"].contains($0) }.joined(separator: " ").replacingOccurrences(of: "das war s", with: "das wars")
+        let w = s.words.filter { !["pixel", "opensky", "sky", "okay", "ok", "gut", "alles", "klar", "super", "dir", "erstmal", "so"].contains($0) }.joined(separator: " ").replacingOccurrences(of: "das war s", with: "das wars")
         return ["danke", "vielen dank", "danke das wars", "danke das war", "das wars", "das war alles", "danke das war alles", "nein danke", "tschüss", "danke tschüss", "bis später", "thanks", "thank you", "thats all", "that s all", "thanks that s all", "no thanks", "bye", "goodbye"].contains(w)
     }
 }

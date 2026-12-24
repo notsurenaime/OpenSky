@@ -24,6 +24,37 @@ import Testing
         #expect(w.tail("Egal. Pixel, spiel Musik") == "spiel Musik")
         #expect(WakeWord(["Hallo Haus"]).tail("Hallo, Haus, Licht an") == "Licht an")
     }
+    @Test func listensToSkyAlone() {
+        let w = WakeWord(["OpenSky", "Sky"])
+        #expect(w.tail("Sky, mach das Licht aus") == "mach das Licht aus")
+        #expect(w.tail("Sky mach das Licht aus") == "mach das Licht aus")
+        #expect(w.tail("Skai, Pause") == "Pause")
+        #expect(w.tail("Ski, Pause") == "Pause")
+        #expect(w.tail("Hey Sky, wie spät ist es?") == "wie spät ist es?")
+        #expect(w.tail("High Ski, wie spät ist es?") == "wie spät ist es?")
+        #expect(w.tail("OpenSky, Pause") == "Pause")
+        #expect(w.tail("Sky") == "")
+        for s in ["Ski fahren macht Spaß", "Skype ist abgestürzt", "Skyline von Frankfurt", "Sky Sport zeigt das Spiel", "Wir haben Sky abonniert", "Kai, kommst du mal?", "Skifahren, morgen?"] { #expect(w.tail(s) == nil, "\(s)") }
+        #expect(WakeWord(["OpenSky"]).tail("Sky, mach das Licht aus") == nil)
+    }
+    /// The first word arrives before the rest, so the call is taken back when the channel was meant.
+    @Test func takesBackTheTelevisionChannel() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky", "Sky"]))
+        #expect(t.hear("Sky", final: false, start: 1, end: 1.4) == [.wake])
+        #expect(t.hear("Sky Sport zeigt", final: false, start: 1, end: 2) == [.dismiss])
+        #expect(t.hear("Sky Sport zeigt heute das Spiel.", final: true, start: 1, end: 3) == [])
+        #expect(t.mode == .asleep)
+        #expect(t.hear("Sky, Pause", final: true, start: 6, end: 7).first == .wake)
+
+        func said(_ s: String) -> [TurnTaker.Act] {
+            var t = TurnTaker(wake: WakeWord(["OpenSky", "Sky"]))
+            _ = t.hear("Sky", final: false, start: 1, end: 1.4); _ = t.hear(s, final: true, start: 1, end: 3)
+            return (1...30).flatMap { t.tick(silence: Double($0) * 0.05, now: 3 + Double($0) * 0.05) }
+        }
+        #expect(said("Sky hat die Rechte gekauft.") == [.dismiss])
+        #expect(said("Sky hat Anna geschrieben?").last == .commit("hat Anna geschrieben?", named: true))
+        #expect(said("Sky, hat Anna geschrieben").last == .commit("hat Anna geschrieben", named: true))
+    }
     @Test func ignoresTalkWhileAsleep() {
         var t = TurnTaker(wake: WakeWord(["Pixel"]))
         #expect(t.hear("Kannst du mir das Salz geben", final: true, start: 0, end: 2).isEmpty)
