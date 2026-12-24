@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import CoreGraphics
+import Foundation
+
+/// One visible control or text, reduced to what a planner needs.
+public struct UINode: Sendable, Hashable {
+    public var id: Int
+    public var role: String
+    public var label: String
+    public var value: String
+    public var frame: CGRect
+    public var actions: Set<String>
+    public var enabled = true, focused = false, secure = false, selected = false
+    public var page = false
+    public init(id: Int, role: String, label: String, value: String = "", frame: CGRect = .zero, actions: Set<String> = [], enabled: Bool = true,
+                focused: Bool = false, secure: Bool = false, selected: Bool = false, page: Bool = false) {
+        self.id = id; self.role = role; self.label = label; self.value = value; self.frame = frame; self.actions = actions
+        self.enabled = enabled; self.focused = focused; self.secure = secure; self.selected = selected; self.page = page
+    }
+    public var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+    public var interactive: Bool { !actions.isEmpty || Self.fields.contains(role) }
+    static let fields: Set<String> = ["field", "search", "textarea", "combo"]
+    var isField: Bool { Self.fields.contains(role) }
+}
+
+public struct UISnapshot: Sendable, Equatable {
+    public var app: String, window: String, url: String
+    public var nodes: [UINode]
+    public init(app: String, window: String = "", url: String = "", nodes: [UINode]) { self.app = app; self.window = window; self.url = url; self.nodes = nodes }
+
+    public func node(_ id: Int) -> UINode? { nodes.first { $0.id == id } }
+    var signature: Int {
+        var h = Hasher()
+        h.combine(window); h.combine(url)
+        for n in nodes { h.combine(n.role); h.combine(n.label); h.combine(n.value); h.combine(n.selected); h.combine(n.enabled) }
+        return h.finalize()
+    }
+
+    /// Text form for the planner. Page content comes first because that is what people talk about.
+    public func render(limit: Int = 7000, texts: Bool = true) -> String {
+        var lines = ["APP \(app)" + (window.isEmpty ? "" : " · WINDOW \(window.clipped(120))") + (url.isEmpty ? "" : " · URL \(url.clipped(160))")]
+        var used = lines[0].count
+        let web = nodes.contains { $0.page }
+        for group in web ? [true, false] : [false] {
+            if web { lines.append(group ? "PAGE" : "TOOLBAR") }
+            for n in nodes where n.page == group {
+                if !n.interactive && (!texts || n.label.isEmpty) { continue }
+                let l = Self.line(n)
+                if used + l.count > limit { lines.append("…"); return lines.joined(separator: "\n") }
+                used += l.count + 1
+                lines.append(l)
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+    static func line(_ n: UINode) -> String {
+        if !n.interactive { return "\"" + n.label.clipped(200) + "\"" }
+        var s = "\(n.id) \(n.role) \"\(n.label.clipped(90))\""
+        if n.secure { s += " [protected]" }
+        else if !n.value.isEmpty, n.value != n.label { s += " = \"\(n.value.clipped(100))\"" }
+        if n.focused { s += " focused" }
+        if n.selected { s += " on" }
+        if !n.enabled { s += " disabled" }
+        return s
+    }
+
+    /// Finds the same control again in a fresh snapshot. Anything ambiguous is refused.
+    func same(as old: UINode) -> UINode? {
+        let hits = nodes.filter { $0.role == old.role && $0.label == old.label && $0.page == old.page }
+        if hits.count == 1 { return hits[0] }
+        let near = hits.filter { abs($0.center.x - old.center.x) < 4 && abs($0.center.y - old.center.y) < 4 }
+        return near.count == 1 ? near[0] : nil
+    }
+}
+
+/// Local rules on the actual target. The planner cannot talk its way around them.
+public enum Guard {
+    static let danger = try! NSRegularExpression(pattern: #"lösch|loesch|entfern|papierkorb|vernicht|verwerf|ersetzen|überschreib|zurücksetz|entleer|formatier|kauf|bezahl|zahlung|kostenpflicht|bestell|buchen|buchung|überweis|abonn|veröffent|\bposten\b|teilen|freigeb|versend|senden|abschick|absend|hochlad|erlaub|zulassen|zugriff|bestätig|akzept|zustimm|install|ausführ|kündig|abmeld|delete|erase|destroy|remove|discard|trash|overwrite|reset|purchase|\bbuy\b|checkout|\bpay\b|place order|order now|subscribe|transfer|\bsend\b|submit|publish|share|upload|grant|allow|accept|agree|confirm|execute|sign out|log out|\bpost\b"#, options: [.caseInsensitive])
+    static let sensitive = try! NSRegularExpression(pattern: #"terminal|iterm|konsole|skripteditor|script editor|passw|schlüsselbund|keychain|bitwarden|1password|console|warp|ghostty|alacritty|kitty|wezterm|systemeinstellungen|system settings|\bbank"#, options: [.caseInsensitive])
+    static func hit(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+
+    public static func reason(app: String, targets: [UINode], submits: Bool, keys: [String]) -> String? {
+        if hit(sensitive, app) { return L("Geschützte App", "Protected app") }
+        for n in targets where !n.isField {
+            if n.label.isEmpty { return L("Unbeschriftetes Ziel", "Unlabelled target") }
+            if hit(danger, n.label) { return n.label.clipped(60) }
+        }
+        // Return in a search or address field only navigates. Elsewhere it may send something.
+        if submits, let f = targets.last(where: \.isField), f.role != "search" { return L("Eingabe abschicken", "Submit this input") }
+        for k in keys where !safeKeys.contains(k) { return L("Tastenkürzel \(k)", "Shortcut \(k)") }
+        return nil
+    }
+    static let safeKeys: Set<String> = ["tab", "escape", "up", "down", "left", "right", "space", "pageup", "pagedown", "home", "end", "cmd+f", "cmd+t", "cmd+n", "cmd+l", "cmd+r", "cmd+a", "cmd+c", "cmd+z", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "shift+tab", "cmd+[", "cmd+]", "cmd+plus", "cmd+minus", "cmd+0", "cmd+,", "ctrl+tab"]
+}

@@ -1,0 +1,10 @@
+.build/
+build/
+dist/
+.DS_Store
+*.xcodeproj/
+.swiftpm/
+/legacy/
+*.jsonl
+.env
+*.local.json
