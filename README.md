@@ -53,7 +53,7 @@ open /Applications/OpenSky.app
 
 The setup window asks for the key, the microphone and, if you want app control, Accessibility. Home Assistant signs in through your browser.
 
-Local builds are signed ad hoc, so macOS asks for permissions again after an update. To avoid that, build with your own certificate: `SIGN_IDENTITY="Apple Development: …" zsh scripts/build.sh`.
+Local builds are signed ad hoc, so macOS asks for permissions again after an update. Run `zsh scripts/identity.sh` once to avoid that: it creates a certificate for OpenSky in your login keychain, and `build.sh` uses it from then on. Your own certificate works too: `SIGN_IDENTITY="Apple Development: …" zsh scripts/build.sh`.
 
 | Shortcut | |
 |---|---|

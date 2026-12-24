@@ -43,6 +43,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
-codesign --force --options runtime --entitlements scripts/OpenSky.entitlements --sign "${SIGN_IDENTITY:--}" "$app"
+# A fixed identity keeps permissions across builds, see scripts/identity.sh.
+own="$(security find-identity -p codesigning | awk '/"OpenSky Local Signing"/ { print $2; exit }')"
+codesign --force --options runtime --entitlements scripts/OpenSky.entitlements --sign "${SIGN_IDENTITY:-${own:--}}" "$app"
 codesign --verify --strict "$app"
 echo "$app $version"

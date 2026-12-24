@@ -10,7 +10,21 @@ import SwiftUI
 enum Permissions {
     static var microphone: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
     static var control: Bool { AXIsProcessTrusted() }
-    static func askControl() { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
+    /// After an update without a fixed signature, macOS still shows the old entry as allowed although it no longer counts.
+    /// Removing OpenSky's own stale entry first makes the system ask again.
+    static func askControl() {
+        guard !control else { return }
+        Task { @MainActor in
+            if let id = Bundle.main.bundleIdentifier {
+                await Task.detached {
+                    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil"); p.arguments = ["reset", "Accessibility", id]
+                    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+                    if (try? p.run()) != nil { p.waitUntilExit() }
+                }.value
+            }
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
+    }
     static func open(_ pane: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)")!) }
 }
 
@@ -85,10 +99,10 @@ private struct SetupPage: View {
         Form {
             Section {
                 HStack(spacing: 16) {
-                    Image(nsImage: NSImage(data: AppIcon.draw(256)) ?? NSImage()).resizable().frame(width: 72, height: 72)
+                    Image(nsImage: AppIcon.image).resizable().frame(width: 72, height: 72)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L("Willkommen bei OpenSky", "Welcome to OpenSky")).font(.title2.weight(.semibold))
-                        Text(L("Sag „\(file.wakeWords.first ?? "OpenSky")“ oder drück \(Hotkey.combo.label). Den Rest erledigst du im Gespräch.", "Say “\(file.wakeWords.first ?? "OpenSky")” or press \(Hotkey.combo.label). Everything else happens in conversation.")).foregroundStyle(.secondary)
+                        Text(L("Sag \(file.wakeWords.prefix(2).map { "„\($0)“" }.joined(separator: ", ")) oder drück \(Hotkey.combo.label). Den Rest erledigst du im Gespräch.", "Say \(file.wakeWords.prefix(2).map { "“\($0)”" }.joined(separator: ", ")) or press \(Hotkey.combo.label). Everything else happens in conversation.")).foregroundStyle(.secondary)
                     }
                 }.padding(.vertical, 6)
             }

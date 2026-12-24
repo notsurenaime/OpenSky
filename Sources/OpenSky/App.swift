@@ -107,6 +107,8 @@ import SwiftUI
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             w.title = "OpenSky"; w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden; w.isReleasedWhenClosed = false; w.center(); w.minSize = NSSize(width: 680, height: 480)
             w.setFrameAutosaveName("settings"); window = w
+            // A closed page must not keep checking permissions in the background.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.window?.contentView = nil } }
         }
         window?.contentView = NSHostingView(rootView: SettingsView(app: self, page: page))
         NSApp.activate(); window?.makeKeyAndOrderFront(nil)

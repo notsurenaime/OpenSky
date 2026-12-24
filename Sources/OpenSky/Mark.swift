@@ -184,6 +184,8 @@ struct Mark: NSViewRepresentable {
 @MainActor final class LevelBox { weak var view: MarkView?; func hear(_ v: Double) { view?.hear(v) } }
 
 enum AppIcon {
+    /// Drawn once. Views may be rebuilt many times a second.
+    @MainActor static let image = NSImage(data: draw(256)) ?? NSImage()
     /// Draws the app icon: the lens on a night sky.
     static func draw(_ px: Int) -> Data {
         let s = CGFloat(px), space = CGColorSpace(name: CGColorSpace.sRGB)!

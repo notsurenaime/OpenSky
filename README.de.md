@@ -35,6 +35,8 @@ cp -R dist/OpenSky.app /Applications/
 open /Applications/OpenSky.app
 ```
 
+Damit macOS die Freigaben nach einem Update behält, führ einmal `zsh scripts/identity.sh` aus. Das legt ein Zertifikat für OpenSky in deinem Anmelde-Schlüsselbund an.
+
 Danach führt dich das Einrichtungsfenster durch Schlüssel, Mikrofon, Bedienungshilfen und Home Assistant. Messwerte und technische Einzelheiten stehen in der [englischen README](README.md) und in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Lizenz
