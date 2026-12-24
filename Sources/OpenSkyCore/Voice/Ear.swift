@@ -117,12 +117,15 @@ public enum Attention {
         return TurnTaker.openers.contains(f) || ["pause", "stopp", "stop", "weiter", "lauter", "leiser", "danke", "und", "nein", "heller", "dunkler", "louder", "quieter", "thanks"].contains(f) && s.words.count <= 6
     }
     /// A plain yes or no to a pending confirmation.
+    /// Only a whole utterance that is nothing but a yes counts. "Mach das Licht aus" must never approve something else.
     public static func consent(_ s: String) -> Bool? {
-        let w = Set(s.words)
-        if !w.isDisjoint(with: ["nein", "nicht", "stopp", "stop", "abbrechen", "no", "cancel", "dont", "lieber", "warte", "halt", "nee", "ne"]) { return false }
-        if w.count <= 5, !w.isDisjoint(with: ["ja", "jo", "jap", "klar", "okay", "ok", "genau", "mach", "bestätigen", "bestätige", "senden", "passt", "gerne", "yes", "yeah", "sure", "confirm"]) { return true }
-        return nil
+        let w = s.words
+        if !Set(w).isDisjoint(with: ["nein", "nicht", "stopp", "stop", "abbrechen", "no", "cancel", "dont", "lieber", "warte", "halt", "nee", "ne"]) { return false }
+        let core = w.filter { !["bitte", "gerne", "please", "doch", "mal"].contains($0) }.joined(separator: " ")
+        return yes.contains(core) ? true : nil
     }
+    private static let yes: Set<String> = ["ja", "ja ja", "jo", "jap", "ja klar", "na klar", "klar", "ja genau", "genau", "ja okay", "ja ok", "okay", "ok", "ja mach", "ja mach das", "ja mach es", "mach das", "okay mach das", "ok mach das", "ja passt", "passt", "ja senden", "ja ausführen",
+        "bestätigen", "bestätige", "ich bestätige", "ja bestätigen", "yes", "yeah", "yep", "sure", "yes sure", "go ahead", "yes go ahead", "do it", "yes do it", "confirm", "yes confirm"]
     /// The Mac hears its own voice. Such echoes are dropped.
     public static func isEcho(_ heard: String, of spoken: String) -> Bool {
         let h = heard.words, s = Set(spoken.words)

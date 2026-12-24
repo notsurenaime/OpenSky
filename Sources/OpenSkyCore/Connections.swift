@@ -60,7 +60,7 @@ public actor Connections {
         return t
     }
     public func reconnect(_ id: String) async throws { if let c = clients[id] { await c.disconnect(); try await learn(c) } }
-    public func shutdown() async { keepAlive?.cancel(); for c in clients.values { await c.disconnect() } }
+    public func shutdown() async { keepAlive?.cancel(); for c in clients.values { await c.disconnect() }; await StdioTransport.reap() }
 
     public func hasRole(_ role: String) -> Bool { order.contains { $0.role == role && $0.isEnabled } }
     public func call(role: String, _ tool: String, _ args: JSON, timeout: Double = 20, read: Bool = false) async throws -> MCPResult {
@@ -144,16 +144,19 @@ public struct UseTool: Tool {
     public let name = "use_tool"
     public let summary = "Call a tool returned by find_tools."
     public var parameters: JSON { Schema.object(["id": Schema.text("server/tool"), "args": ["type": "object"]], ["id"]) }
-    static let reading = ["get", "list", "read", "search", "find", "status", "show", "query", "describe", "overview", "summary", "count", "lookup", "current", "history", "stats"]
+    static let reading = ["get", "list", "read", "search", "find", "status", "show", "describe", "overview", "summary", "count", "lookup", "current", "history", "stats"]
+    static let writing: Set<String> = ["delete", "remove", "set", "update", "create", "write", "send", "replace", "run", "exec", "execute", "add", "post", "put", "drop", "insert", "move", "clear", "reset", "start", "stop", "play", "buy", "pay", "sql", "eval", "upload", "publish", "and"]
     public func risk(_ a: JSON) async -> Risk {
         let id = a["id"].string ?? ""
         guard let t = await c.tool(id) else { return .routine }
         if t.readOnly == true { return .routine }
         let words = t.name.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").words
-        if t.readOnly == nil, t.destructive != true, let f = words.first, Self.reading.contains(f) { return .routine }
+        if t.readOnly == nil, t.destructive != true, let f = words.first, Self.reading.contains(f), Self.writing.isDisjoint(with: words) { return .routine }
         // Anything that may change an outside service is shown before it runs.
-        let detail = (a["args"].object ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key): \($0.value.string ?? $0.value.text)" }.joined(separator: ", ")
-        return .confirm("\(id.replacingOccurrences(of: "/", with: " · "))\(detail.isEmpty ? "" : "\n" + detail.clipped(220))")
+        // Every field gets its own line, short ones first, so a long text can never hide the recipient.
+        let lines = (a["args"].object ?? [:]).map { ($0.key, $0.value.string ?? $0.value.text) }.sorted { ($0.1.count, $0.0) < ($1.1.count, $1.0) }
+            .map { "\($0.0): " + ($0.1.count > 160 ? $0.1.replacingOccurrences(of: "\n", with: " ").clipped(160) + " (\($0.1.count))" : $0.1.replacingOccurrences(of: "\n", with: " ")) }
+        return .confirm("\(id.replacingOccurrences(of: "/", with: " · "))\(lines.isEmpty ? "" : "\n" + lines.joined(separator: "\n"))")
     }
     public func run(_ a: JSON, _ x: ToolContext) async throws -> ToolOutput {
         let id = a["id"].string ?? "", args = a["args"].isNull ? JSON.object([:]) : a["args"]

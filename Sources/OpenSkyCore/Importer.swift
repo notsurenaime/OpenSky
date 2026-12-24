@@ -7,8 +7,8 @@ public enum Importer {
         public var id: String { config.id }
         public var config: ServerConfig, origin: String
         /// Kept in memory until the import is confirmed, then moved to the keychain. Never logged.
-        var headers: [String: String] = [:], secretEnv: [String: String] = [:]
-        public var needsKeychain: Bool { !headers.isEmpty || !secretEnv.isEmpty }
+        var headers: [String: String] = [:], secretEnv: [String: String] = [:], sealed = false
+        public var needsKeychain: Bool { !headers.isEmpty || !secretEnv.isEmpty || sealed }
     }
     static let roles = ["notchmusic": "music", "popout": "video"]
     /// Home Assistant has its own direct connection. The others only make sense inside their host app.
@@ -35,7 +35,19 @@ public enum Importer {
             return name
         }
         c.headersSecret = try keep(f.headers, "headers"); c.envSecret = try keep(f.secretEnv, "env")
+        if f.sealed {
+            var j: [String: JSON] = [:]
+            if let a = c.args { j["args"] = .array(a.map { .string($0) }) }
+            if let u = c.url { j["url"] = .string(u) }
+            let name = "mcp-\(c.id)-launch"
+            try Secrets.write(JSON.object(j).text, name)
+            c.launchSecret = name; c.args = nil; c.url = nil
+        }
         return c
+    }
+    /// Better one harmless value too many in the keychain than one password in a file.
+    static func looksSecret(_ s: String) -> Bool {
+        s.range(of: #"(?i)bearer |token|secret|passw|api[-_]?key|auth|credential|://[^/@\s]*:[^/@\s]*@|\b(sk|pk|ghp|gho|xox[a-z]|glpat|pat)[-_][A-Za-z0-9]|(^|[=:/ ])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}($|[/&?])"#, options: .regularExpression) != nil
     }
 
     static func make(_ id: String, _ v: [String: Any], _ origin: String) -> Found? {
@@ -49,13 +61,11 @@ public enum Importer {
             f.headers = (v["http_headers"] ?? v["headers"]) as? [String: String] ?? [:]
         } else if let cmd = v["command"] as? String, !cmd.isEmpty {
             c.command = cmd; c.args = v["args"] as? [String]
-            let env = v["env"] as? [String: String] ?? [:]
-            let secret = env.filter { k, _ in ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL"].contains { k.uppercased().contains($0) } }
-            f.secretEnv = secret
-            let open = env.filter { secret[$0.key] == nil }
-            c.env = open.isEmpty ? nil : open
+            // Names do not tell reliably which variables are secret, so all of them go to the keychain.
+            f.secretEnv = v["env"] as? [String: String] ?? [:]
         } else { return nil }
         f.config = c
+        f.sealed = (c.args ?? []).contains(where: looksSecret) || c.url.map(looksSecret) == true
         return f
     }
 

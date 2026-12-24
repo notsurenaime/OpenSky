@@ -15,7 +15,7 @@ public actor PlanCache {
         entries = url.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) } ?? [:]
     }
     /// Words that point at something outside the sentence.
-    static let pointing: Set<String> = ["das", "die", "der", "den", "ihm", "ihr", "denen", "dies", "diese", "dieser", "dieses", "diesen", "es", "sie", "ihn", "dort", "da", "hier", "auch", "nochmal", "wieder", "andere", "anderen", "anderes", "zweite", "zweiten", "erste", "ersten", "nochmals", "selbe", "gleiche", "stattdessen", "doch", "it", "that", "this", "these", "those", "them", "there", "here", "again", "too", "also", "other", "same", "instead", "one"]
+    static let pointing: Set<String> = ["das", "die", "der", "den", "ihm", "ihr", "denen", "dies", "diese", "dieser", "dieses", "diesen", "es", "sie", "ihn", "dort", "da", "hier", "auch", "nochmal", "wieder", "andere", "anderen", "anderes", "zweite", "zweiten", "erste", "ersten", "nochmals", "selbe", "gleiche", "stattdessen", "doch", "heute", "morgen", "gestern", "gerade", "eben", "vorhin", "später", "nachher", "abend", "uhr", "aktuelle", "aktuellen", "today", "tomorrow", "yesterday", "tonight", "now", "current", "later", "it", "that", "this", "these", "those", "them", "there", "here", "again", "too", "also", "other", "same", "instead", "one"]
 
     public static func key(_ s: String) -> String { s.words.filter { !["bitte", "mal", "please", "kurz", "eben", "einfach"].contains($0) }.joined(separator: " ") }
     static func selfContained(_ s: String) -> Bool {
@@ -26,6 +26,18 @@ public actor PlanCache {
             return false
         }
         return w.count >= 1 && w.count <= 14
+    }
+    static let mediaWords: Set<String> = ["musik", "lied", "song", "titel", "track", "music", "playlist", "video", "film", "fernseher", "fernsehen", "tv", "sender", "popout", "popover", "radio", "mac", "system", "computer", "lautstärke", "volume"]
+    /// Calls whose meaning depends on what is playing or which app is in front are only kept when the sentence names the target.
+    static func bound(_ c: ToolCall, _ sentence: String) -> Bool {
+        let w = Set(sentence.words), a = c.args, action = a["action"].string ?? ""
+        switch c.name {
+        case "music", "video": return a["query"].string?.isEmpty == false || !w.isDisjoint(with: mediaWords)
+        case "mac" where action.hasPrefix("volume") || action.hasSuffix("mute"): return !w.isDisjoint(with: ["mac", "system", "computer"])
+        case "mac" where ["quit_app", "hide_app"].contains(action): return !(a["app"].string ?? "").isEmpty && sentence.folded.contains((a["app"].string ?? "").folded)
+        case "mac" where action == "window": return false
+        default: return true
+        }
     }
     public func lookup(_ s: String, world: String) -> [ToolCall]? {
         let k = Self.key(s)

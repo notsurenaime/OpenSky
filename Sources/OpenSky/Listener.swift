@@ -60,14 +60,17 @@ final class Listener: @unchecked Sendable {
         queue.async { [self] in
             generation += 1; let g = generation
             tearDown(); set(.starting)
-            taker = TurnTaker(wake: WakeWord(Settings.current.wakeWords))
+            // A restart in the middle of a turn keeps the turn. The new audio stream starts at zero.
+            let m = taker.mode
+            position = 0; taker = TurnTaker(wake: WakeWord(Settings.current.wakeWords))
+            if m != .asleep { taker.set(m, at: 0) }
             Task {
                 guard await AVCaptureDevice.requestAccess(for: .audio) else { self.queue.async { if g == self.generation { self.set(.denied) } }; return }
                 do { try await self.open(g, hints) } catch { self.queue.async { self.fail(g, error.localizedDescription, hints) } }
             }
         }
     }
-    func stop() { queue.async { [self] in generation += 1; tearDown(); set(.off) } }
+    func stop() { queue.async { [self] in generation += 1; tearDown(); taker.set(.asleep, at: position); set(.off) } }
     /// `keep` leaves the words that followed the wake phrase in place.
     func mode(_ m: TurnTaker.Mode, keep: Bool = false) { queue.async { [self] in
         if !keep { taker.set(m, at: position) }; ear?.dozing = m == .asleep; wantsLevel = m == .listening

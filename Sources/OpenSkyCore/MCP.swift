@@ -43,6 +43,7 @@ public actor MCPClient {
     public init(_ config: ServerConfig) {
         self.config = config
         makeTransport = { c in
+            let c = try c.unsealed()
             if let u = c.url { return try HTTPTransport(url: u, secret: c.headersSecret) }
             return try StdioTransport(c)
         }
@@ -97,7 +98,7 @@ public actor MCPClient {
     public func call(_ tool: String, _ args: JSON, timeout: Double = 20, replaySafe: Bool = false) async throws -> MCPResult {
         try await connect()
         do { return try await once(tool, args, timeout) }
-        catch let e as SkyError where e.kind == .offline && replaySafe {
+        catch let e as SkyError where e.kind == .offline && (replaySafe || e == .expired) {
             try await connect()
             return try await once(tool, args, timeout)
         }
@@ -117,7 +118,7 @@ public actor MCPClient {
     private func ask(_ method: String, _ params: JSON, timeout: Double) async throws -> JSON {
         guard let transport else { throw SkyError(L("Nicht verbunden.", "Not connected."), .offline) }
         serial += 1
-        let id = serial
+        let id = serial, mine = generation
         let timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeout))
             if !Task.isCancelled { await self?.expire(id) }
@@ -128,6 +129,7 @@ public actor MCPClient {
                 pending[id] = c
                 Task {
                     do { try await transport.send(["jsonrpc": "2.0", "id": .int(id), "method": .string(method), "params": params]) }
+                    catch let e as SkyError where e == .expired { self.fail(id, e); self.closed(mine) }
                     catch { self.fail(id, SkyError(L("\(self.config.name) ist nicht erreichbar.", "\(self.config.name) cannot be reached."), .offline)) }
                 }
             }
@@ -175,6 +177,17 @@ final class StdioTransport: MCPTransport {
     private let input = Pipe(), output = Pipe()
     private let writer = DispatchQueue(label: "opensky.mcp.write")
     private let done = Mutex(false)
+    private static let alive = Mutex<[ObjectIdentifier: Process]>([:])
+    /// Ends every child before the app quits. Nothing may outlive it.
+    static func reap() async {
+        let all = alive.withLock { Array($0.values) }
+        for i in 0..<20 where all.contains(where: \.isRunning) {
+            if i == 4 { for p in all where p.isRunning { p.terminate() } }
+            if i == 14 { for p in all where p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        alive.withLock { $0 = $0.filter { $0.value.isRunning } }
+    }
 
     init(_ c: ServerConfig) throws {
         guard let command = c.command, let path = Self.locate(command) else {
@@ -202,6 +215,10 @@ final class StdioTransport: MCPTransport {
 
     func start(onMessage: @escaping @Sendable (JSON) -> Void, onClose: @escaping @Sendable () -> Void) async throws {
         try process.run()
+        // A server that died must not take the app down with a broken pipe.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let key = ObjectIdentifier(process)
+        Self.alive.withLock { $0[key] = process }
         let handle = output.fileHandleForReading
         Thread.detachNewThread {
             var buffer = Data()
@@ -233,7 +250,8 @@ final class StdioTransport: MCPTransport {
         guard done.withLock({ let was = $0; $0 = true; return !was }) else { return }
         let p = process, h = input.fileHandleForWriting
         writer.async { try? h.close() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if p.isRunning { p.terminate() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if p.isRunning { kill(p.processIdentifier, SIGKILL) }; Self.alive.withLock { $0[ObjectIdentifier(p)] = nil } } }
     }
 }
 
@@ -244,6 +262,7 @@ final class HTTPTransport: MCPTransport {
     private let session: URLSession
     private let sessionID = Mutex<String?>(nil)
     private let sink = Mutex<(@Sendable (JSON) -> Void)?>(nil)
+    private let ended = Mutex<(@Sendable () -> Void)?>(nil)
 
     init(url: String, secret: String?) throws {
         guard let u = URL(string: url), let host = u.host() else { throw SkyError(L("Ungültige Serveradresse.", "Invalid server address."), .invalid) }
@@ -264,8 +283,15 @@ final class HTTPTransport: MCPTransport {
         c.urlCache = nil
         session = URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
     }
-    func start(onMessage: @escaping @Sendable (JSON) -> Void, onClose: @escaping @Sendable () -> Void) async throws { sink.withLock { $0 = onMessage } }
+    func start(onMessage: @escaping @Sendable (JSON) -> Void, onClose: @escaping @Sendable () -> Void) async throws { sink.withLock { $0 = onMessage }; ended.withLock { $0 = onClose } }
     func send(_ message: JSON) async throws {
+        do { try await post(message) } catch {
+            // Start over with a new session next time instead of failing forever.
+            if !Task.isCancelled, error as? SkyError != .expired { ended.withLock { $0 }?() }
+            throw error
+        }
+    }
+    private func post(_ message: JSON) async throws {
         var r = URLRequest(url: url)
         r.httpMethod = "POST"
         r.httpBody = message.data
@@ -275,6 +301,8 @@ final class HTTPTransport: MCPTransport {
         r.setValue("2025-06-18", forHTTPHeaderField: "MCP-Protocol-Version")
         if let id = sessionID.withLock({ $0 }) { r.setValue(id, forHTTPHeaderField: "Mcp-Session-Id") }
         let (bytes, response) = try await session.bytes(for: r)
+        // 404 means the session is gone and the request was not processed.
+        if (response as? HTTPURLResponse)?.statusCode == 404, sessionID.withLock({ $0 }) != nil { throw SkyError.expired }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw SkyError("HTTP", .offline) }
         if let id = http.value(forHTTPHeaderField: "Mcp-Session-Id") { sessionID.withLock { $0 = id } }
         let deliver = sink.withLock { $0 }
@@ -292,4 +320,17 @@ final class HTTPTransport: MCPTransport {
         }
     }
     func close() { session.invalidateAndCancel() }
+}
+
+extension SkyError { static let expired = SkyError("session expired", .offline) }
+extension ServerConfig {
+    /// Fills in the launch details that were moved to the keychain because they contain credentials.
+    func unsealed() throws -> ServerConfig {
+        guard let n = launchSecret else { return self }
+        guard let raw = Secrets.read(n), let j = try? JSON.parse(raw) else { throw SkyError(L("Die Anmeldung fehlt. Importiere den Server neu.", "Sign-in is missing. Import the server again."), .auth) }
+        var c = self
+        if let a = j["args"].array { c.args = a.compactMap(\.string) }
+        if let u = j["url"].string { c.url = u }
+        return c
+    }
 }

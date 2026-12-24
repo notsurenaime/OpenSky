@@ -14,6 +14,8 @@ public struct ServerConfig: Codable, Sendable, Hashable, Identifiable {
     public var headersSecret: String?
     /// Name of a keychain entry with extra environment variables as JSON.
     public var envSecret: String?
+    /// Name of a keychain entry with arguments or an address that contain credentials.
+    public var launchSecret: String?
     public var enabled: Bool?
     /// Optional role that unlocks a fast built-in tool: "music" (NotchMusic) or "video" (Popover).
     public var role: String?
@@ -34,6 +36,14 @@ public struct ModelConfig: Codable, Sendable, Hashable {
     public var providers: [String] = ["perplexity"]
     public var reasoning = false
     public init() {}
+    /// A partial block keeps what it says. It must never fall back to another provider as a whole.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = ModelConfig()
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? d.baseURL
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? d.model
+        providers = try c.decodeIfPresent([String].self, forKey: .providers) ?? (baseURL == d.baseURL ? d.providers : [])
+        reasoning = try c.decodeIfPresent(Bool.self, forKey: .reasoning) ?? d.reasoning
+    }
 }
 
 public struct SettingsFile: Codable, Sendable, Equatable {

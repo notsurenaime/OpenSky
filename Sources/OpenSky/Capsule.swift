@@ -19,6 +19,7 @@ struct CapsuleView: View {
         switch session.phase {
         case .listening: session.heard.isEmpty ? L("Ich höre", "Listening") : session.heard
         case .thinking: session.heard
+        case .idle: session.timerText
         default: session.text
         }
     }
@@ -56,7 +57,8 @@ struct CapsuleView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(parts.first ?? "").font(.system(size: 14, weight: .semibold))
-                    if parts.count > 1 { Text(parts[1]).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(6) }
+                    if parts.count > 1 { ScrollView { Text(parts[1]).font(.system(size: 13)).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        .scrollBounceBehavior(.basedOnSize).frame(maxHeight: 190).fixedSize(horizontal: false, vertical: true) }
                 }.padding(.top, 11)
                 HStack(spacing: 8) {
                     Button(L("Ja, ausführen", "Yes, go ahead")) { session.answerConsent(true) }.buttonStyle(Pill(strong: true))
@@ -146,7 +148,7 @@ private struct SourceRow: View {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         host.sizingOptions = []; contentView = host
         refreshRoot()
-        host.down = { [weak self] e in guard let self else { return false }; self.grip = (NSEvent.mouseLocation, self.frame.origin); return self.session.phase == .idle }
+        host.down = { [weak self] e in guard let self else { return false }; self.grip = (NSEvent.mouseLocation, self.frame.origin); return self.session.phase == .idle || self.session.timerRinging != nil }
         host.drag = { [weak self] _ in self?.dragged() }
         host.up = { [weak self] _ in self?.released() }
         host.menuClick = { [weak self] e in guard let self else { return }; self.onMenu(e, self.host) }
@@ -199,7 +201,7 @@ private struct SourceRow: View {
     private var moved = false
     private func released() {
         defer { grip = nil; moved = false }
-        guard moved else { if session.phase == .idle { session.toggle() }; return }
+        guard moved else { if session.phase == .idle || session.timerRinging != nil { session.toggle() }; return }
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? self.screen else { return }
         let v = screen.visibleFrame, full = screen.frame, top = full.maxY - max(screen.safeAreaInsets.top, full.maxY - v.maxY) + 6
         var x = (frame.midX - full.minX) / full.width, y = ((growUp ? frame.minY + margin + 40 + margin : frame.maxY) - v.minY) / (top - v.minY)

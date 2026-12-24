@@ -105,10 +105,12 @@ public struct ScreenTool: Tool {
             if case .scroll = s { return nil }
             return n
         }
-        let submits = steps.contains { if case .write(_, _, true) = $0 { true } else { $0 == .key("enter") } }
-        let keys = steps.compactMap { if case .key(let k) = $0, k != "enter" { k } else { nil } }
-        let field = old.nodes.first { $0.focused && $0.isField }
-        let reason = Guard.reason(app: app.name, targets: submits && !targets.contains(where: \.isField) ? targets + (field.map { [$0] } ?? [UINode(id: 0, role: "field", label: "?")]) : targets, submits: submits, keys: keys)
+        let keys = steps.compactMap { if case .key(let k) = $0 { k } else { nil } }
+        // Decide on what has the focus now, not on what had it when the planner looked.
+        let present = keys.contains("enter") || keys.contains("space") ? try await desktop.snapshot(app) : old
+        var known = old
+        for i in known.nodes.indices { known.nodes[i].focused = present.nodes.contains { $0.focused && $0.role == known.nodes[i].role && $0.label == known.nodes[i].label && $0.page == known.nodes[i].page } }
+        let reason = Guard.reason(app: app.name, targets: targets, keys: keys) ?? Guard.keyboard(steps, in: known)
         if let reason {
             let detail = steps.map { s -> String in
                 let n = s.target.flatMap(old.node)?.label.clipped(50) ?? ""

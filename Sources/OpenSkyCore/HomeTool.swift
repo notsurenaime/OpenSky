@@ -31,7 +31,10 @@ public struct HomeTool: Tool {
     public func risk(_ a: JSON) async -> Risk {
         let action = a["action"].string ?? ""
         let names = (a["targets"].array ?? []).compactMap(\.string)
-        guard action != "status", let d = Self.domains[action], let hit = try? await home.resolve(names, domains: d) else { return .routine }
+        guard action != "status", let d = Self.domains[action] else { return .routine }
+        // Without the device list nobody can tell a lamp from a front door.
+        guard (try? await home.waitUntilReady()) != nil else { return .confirm(names.joined(separator: ", ") + " · " + Self.label(action, a["value"].int, nil)) }
+        guard let hit = try? await home.resolve(names, domains: d) else { return .routine }
         // A plug can power anything from a lamp to a server, and doors are physical security.
         let careful = hit.filter { ["switch", "lock"].contains($0.domain) || ($0.domain == "cover" && ["garage", "door", "gate"].contains($0.attributes["device_class"]?.string ?? "")) }
         if careful.isEmpty { return .routine }

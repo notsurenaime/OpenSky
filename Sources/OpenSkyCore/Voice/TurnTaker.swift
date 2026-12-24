@@ -52,7 +52,7 @@ public struct TurnTaker: Sendable {
 
     /// `at` is the position in the audio stream, in seconds.
     public mutating func set(_ m: Mode, at: Double) {
-        if m == .listening, mode != .listening { clear(at); named = true; opened = at }
+        if m == .listening { clear(at); named = true; opened = at }
         else if m != mode, m == .asleep || m == .open || m == .busy { clear(at) }
         mode = m
     }
@@ -67,7 +67,11 @@ public struct TurnTaker: Sendable {
         if end <= ignoreBefore + 0.05 || (start < ignoreBefore - 0.6 && end < ignoreBefore + 0.4) { return [] }
         // Some languages deliver loose punctuation as its own segment.
         let s = Self.tidy(raw)
-        if s.isEmpty { if final { floating = "" }; return [] }
+        if s.isEmpty {
+            // A final made of dots only: the running words are all there is.
+            if final, mode != .asleep { if end >= spokenUntil - 0.1, floating.words.count >= 3 { settled.append(floating) }; floating = ""; spokenUntil = max(spokenUntil, end) }
+            return []
+        }
         let covers = end >= spokenUntil - 0.1
         spokenUntil = max(spokenUntil, end)
         /// Now and then the final wording collapses to a fragment. Then the running wording was right.
@@ -80,7 +84,7 @@ public struct TurnTaker: Sendable {
             let tail = best(Self.tidy(tail))
             settled = final ? [tail].filter { !$0.isEmpty } : []
             floating = final ? "" : tail
-            if mode == .asleep { mode = .listening; opened = end }
+            if mode != .listening { mode = .listening; opened = end }
         } else if mode == .asleep {
             // "Open" and "Sky" may arrive as two segments. Keep only the latest short one.
             settled = final && s.count < 12 ? [s] : []

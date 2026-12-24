@@ -112,6 +112,18 @@ import Testing
         _ = u.hear("Open Sky, set", final: true, start: 0, end: 1)
         #expect(u.text == "set")
     }
+    @Test(arguments: [TurnTaker.Mode.open, .busy, .asleep]) func theNameAloneAlwaysEnds(_ mode: TurnTaker.Mode) {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"])); if mode != .asleep { t.set(mode, at: 10) }
+        #expect(t.hear("OpenSky", final: true, start: 11, end: 12) == [.wake])
+        #expect(t.mode == .listening && quiet(&t, from: 12, for: 9).0.contains(.dismiss))
+    }
+    @Test func aFinalOfDotsKeepsTheWords() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"]))
+        _ = t.hear("Open Sky.", final: true, start: 0, end: 1)
+        _ = t.hear("Set a timer for 10 minutes.", final: false, start: 1, end: 3)
+        _ = t.hear("....", final: true, start: 1, end: 3)
+        #expect(commits(quiet(&t, from: 3, for: 2).0) == ["Set a timer for 10 minutes."])
+    }
     @Test func farewells() {
         for s in ["Danke, das war's.", "danke", "Das wars", "Okay danke", "Tschüss!", "Alles klar, vielen Dank"] { #expect(TurnTaker.isFarewell(s), "\(s)") }
         for s in ["Danke, und jetzt das Licht aus", "das war der falsche Song", "sag Anna danke"] { #expect(!TurnTaker.isFarewell(s), "\(s)") }

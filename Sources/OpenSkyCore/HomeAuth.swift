@@ -70,7 +70,7 @@ public actor HomeAuth {
         let (d, r) = try await session.data(for: q)
         let status = (r as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200, let j = try? JSON.parse(d), let token = j["access_token"].string else {
-            throw SkyError(L("Home Assistant hat die Anmeldung abgelehnt.", "Home Assistant rejected the sign-in."), (400..<500).contains(status) ? .auth : .offline)
+            throw SkyError(L("Home Assistant hat die Anmeldung abgelehnt.", "Home Assistant rejected the sign-in."), [400, 401, 403].contains(status) ? .auth : .offline)
         }
         if let r = j["refresh_token"].string { try save(Grant(origin: base.absoluteString, client: fields["client_id"], refresh: r)) }
         access = (base.absoluteString, token, Date().addingTimeInterval(j["expires_in"].double ?? 1800))

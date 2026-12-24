@@ -374,9 +374,9 @@ final class Sockets: @unchecked Sendable { private var s: [FakeHome]; private le
         #expect(await at.value == CGPoint(x: 60, y: 90)); #expect(await d.log.isEmpty)
     }
     @Test func protectedAppsAndShortcuts() {
-        #expect(Guard.reason(app: "Terminal", targets: [], submits: false, keys: []) != nil)
-        #expect(Guard.reason(app: "Safari", targets: [], submits: false, keys: ["cmd+q"]) != nil)
-        #expect(Guard.reason(app: "Safari", targets: [], submits: false, keys: ["cmd+f", "escape"]) == nil)
+        #expect(Guard.reason(app: "Terminal", targets: [], keys: []) != nil)
+        #expect(Guard.reason(app: "Safari", targets: [], keys: ["cmd+q"]) != nil)
+        #expect(Guard.reason(app: "Safari", targets: [], keys: ["cmd+f", "escape"]) == nil)
         #expect(Input.normalize("Command + F") == "cmd+f" && Input.normalize("cmd+nix") == nil)
     }
 }
@@ -408,7 +408,7 @@ final class Hand: @unchecked Sendable { private var n = 0; private let l = NSLoc
         """)
         #expect(f.map(\.id) == ["tools", "log-server"])
         #expect(f[0].config.command == "/usr/bin/python3" && f[0].config.args == ["-B", "a b.py"])
-        #expect(f[0].config.env == ["MODE": "fast"] && f[0].needsKeychain)
+        #expect(f[0].config.env == nil && f[0].needsKeychain)
         #expect(f[1].config.url == "https://example.com/mcp" && f[1].needsKeychain)
         // Secrets must never reach the settings file.
         for x in f { let t = String(decoding: try JSONEncoder().encode(x.config), as: UTF8.self); #expect(!t.contains("s3cret") && !t.contains("abc")) }

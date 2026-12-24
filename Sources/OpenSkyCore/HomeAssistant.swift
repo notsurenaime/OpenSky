@@ -181,10 +181,12 @@ public actor HomeAssistant {
         }
         defer { timer.cancel() }
         let text = body.setting("id", .int(id)).text
-        return try await withCheckedThrowingContinuation { c in
-            pending[id] = c
-            Task { do { try await socket.send(text) } catch { self.fail(id) } }
-        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                pending[id] = c
+                Task { do { try await socket.send(text) } catch { self.fail(id) } }
+            }
+        } onCancel: { Task { await self.fail(id) } }
     }
     private func fail(_ id: Int) {
         pending.removeValue(forKey: id)?.resume(throwing: SkyError(L("Home Assistant antwortet nicht. Prüfe den Zustand.", "Home Assistant is not responding. Check the current state."), .timeout))

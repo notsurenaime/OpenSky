@@ -37,6 +37,12 @@ public actor Assistant {
     private var guess: Guess?
     private struct Guess { var key: String, turn: Int, user: Message, system: String, schema: JSON, text: Streamed, task: Task<Completion, Error> }
 
+    /// Counts turns. A cancelled turn that is still finishing a step must not write into the next one.
+    private var epoch = 0
+    /// Set once text from outside (web, screen, services, clipboard) is part of the conversation.
+    private var tainted = false
+    private func current(_ mine: Int) throws { if mine != epoch || Task.isCancelled { throw CancellationError() } }
+
     /// Everything about the outside world that goes into a request.
     public struct Surroundings: Sendable {
         /// Changes rarely. Part of the cached prefix.
@@ -51,7 +57,7 @@ public actor Assistant {
         self.model = model; self.tools = tools; self.plans = plans; self.meter = meter; self.surroundings = surroundings
     }
 
-    public func reset() { history = []; guess?.task.cancel(); guess = nil }
+    public func reset() { epoch += 1; history = []; tainted = false; guess?.task.cancel(); guess = nil }
     public var turns: Int { history.count { $0.role == .user } }
 
     static let rules = """
@@ -148,19 +154,24 @@ public actor Assistant {
             r.usage = usage; r.ms = clock.ms; r.modelCalls = calls
             return r
         }
+        epoch += 1
+        let mine = epoch
+        // An interrupted turn may have left calls without results.
+        if history.last.map({ $0.role != .assistant || !$0.calls.isEmpty }) == true { seal(Self.interrupted) }
         do {
-            var r = try await turn(request, app, overheard, hooks) { u in usage = usage + u; calls += 1 }
+            var r = try await turn(request, app, overheard, hooks, mine) { u in usage = usage + u; calls += 1 }
             r = finish(r)
             return r
         } catch is CancellationError {
-            seal(L("Vom Nutzer unterbrochen. Der Zustand kann sich geändert haben.", "Interrupted by the person. State may have changed."))
+            if mine == epoch { seal(Self.interrupted) }
             return finish(Reply(.silent))
         } catch {
             let e = error as? SkyError ?? SkyError(L("Das hat nicht geklappt.", "That did not work."))
-            seal(e.text)
+            if mine == epoch { seal(e.text) }
             return finish(Reply(.failed, e.text))
         }
     }
+    private static var interrupted: String { L("Vom Nutzer unterbrochen. Der Zustand kann sich geändert haben.", "Interrupted by the person. State may have changed.") }
     /// Every tool call needs an answer in the history, and every turn an ending.
     private func seal(_ note: String) {
         lastTurn = Date()
@@ -170,9 +181,11 @@ public actor Assistant {
         if history.last?.role != .assistant || history.last?.calls.isEmpty == false { history.append(Message(.assistant, note)) }
     }
 
-    private func turn(_ request: String, _ app: FrontApp, _ overheard: Bool, _ hooks: Hooks, _ count: (Usage) -> Void) async throws -> Reply {
+    private func turn(_ request: String, _ app: FrontApp, _ overheard: Bool, _ hooks: Hooks, _ mine: Int, _ count: (Usage) -> Void) async throws -> Reply {
         let key = PlanCache.key(request) + (overheard ? "|o" : "")
         freshen()
+        if history.isEmpty { tainted = false }
+        if let f = request.words.first, ["nein", "nicht", "falsch", "quatsch", "andere", "no", "wrong", "not"].contains(f) { await corrected() }
         var ready = guess
         guess = nil
         if ready?.key != key || ready?.turn != history.count { ready?.task.cancel(); ready = nil }
@@ -185,6 +198,7 @@ public actor Assistant {
         let fresh = history.isEmpty
         if ready == nil, fresh, !overheard, Settings.current.planCache, let plans, let calls = await plans.lookup(request, world: world), calls.allSatisfy({ byName[$0.name] != nil }) {
             let (outputs, failure) = await execute(calls, byName, context, hooks)
+            try current(mine)
             if failure == nil, outputs.allSatisfy({ $0.1?.final == true }) {
                 let text = outputs.compactMap { $0.1?.summary }.joined(separator: " · ")
                 history += [message(request, app, "", false), Message(.assistant, "", calls: calls)] + outputs.map { Message(.tool, $0.1!.text, callID: $0.0.id) } + [Message(.assistant, text)]
@@ -202,6 +216,8 @@ public actor Assistant {
         if ready == nil { try await meter?.check(limit: Settings.current.monthlyLimitUSD) }
         let system = Message(.system, ready?.system ?? Self.system(s.stable))
         let offered = ready?.schema ?? schema
+        try current(mine)
+        let begin = history.count
         history.append(ready?.user ?? message(request, app, s.live, overheard))
         var sources: [Source] = [], seen: Set<String> = [], clean = true
         var firstCalls: [ToolCall]?
@@ -224,8 +240,12 @@ public actor Assistant {
                 await meter?.add(completion.usage)
                 count(completion.usage)
             }
-            try Task.checkCancellation()
-            if completion.calls.contains(where: { $0.name == "stay_silent" }) { history.removeLast(); if history.last?.role == .tool { seal("") }; return Reply(.silent) }
+            try current(mine)
+            if completion.calls.contains(where: { $0.name == "stay_silent" }) {
+                // Nothing happened yet: forget the words. Otherwise keep the record of what was done.
+                if step == 0 { history.removeSubrange(begin...) } else { seal("(…)") }
+                return Reply(.silent)
+            }
             if completion.calls.contains(where: { $0.name == "end_conversation" }) { history = []; return Reply(.ended) }
 
             if completion.calls.isEmpty {
@@ -246,6 +266,7 @@ public actor Assistant {
             let todo = completion.calls.filter { !repeats.contains($0.id) }
             if firstCalls == nil { firstCalls = completion.calls } else { clean = false }
             let (outputs, failure) = await execute(todo, byName, context, hooks)
+            try current(mine)
             for c in completion.calls {
                 if let o = outputs.first(where: { $0.0.id == c.id }) {
                     if let out = o.1 {
@@ -271,7 +292,7 @@ public actor Assistant {
                 history.append(Message(.assistant, text))
                 compact()
                 lastTurn = Date()
-                if clean, fresh, !overheard, Settings.current.planCache, let plans, let firstCalls, firstCalls.allSatisfy({ byName[$0.name]?.repeatable($0.args) == true }) {
+                if clean, fresh, !overheard, Settings.current.planCache, let plans, let firstCalls, firstCalls.allSatisfy({ byName[$0.name]?.repeatable($0.args) == true && PlanCache.bound($0, request) }) {
                     await plans.store(request, firstCalls, world: world)
                 }
                 var r = Reply(.done, text)
@@ -292,7 +313,9 @@ public actor Assistant {
             guard let t = byName[c.name] else { results[i] = (c, nil, SkyError("There is no tool \(c.name).", .invalid)); continue }
             let args = Schema.tidy(c.args)
             do { try Schema.check(args, t.parameters) } catch { results[i] = (c, nil, error as? SkyError ?? SkyError("Invalid arguments", .invalid)); continue }
-            if case .confirm(let what) = await t.risk(args) {
+            var risk = await t.risk(args)
+            if risk == .routine, let q = leak(c.name, args, context.request) { risk = .confirm(q) }
+            if case .confirm(let what) = risk {
                 guard await hooks.confirm(what) else { results[i] = (c, nil, SkyError(L("Abgebrochen", "Cancelled"), .declined)); continue }
             }
             checked.append((i, c, t, args))
@@ -319,12 +342,32 @@ public actor Assistant {
                     return out
                 }
             }
-            for await part in group { for (i, c, o, e) in part { results[i] = (c, o, e) } }
+            for await part in group {
+                for (_, c, o, _) in part where o != nil && Self.brings(c) { tainted = true }
+                for (i, c, o, e) in part { results[i] = (c, o, e) } }
         }
         let ordered = results.sorted { $0.key < $1.key }.map(\.value)
         // Report the failure the model cannot repair, if there is one.
         let failures = ordered.compactMap(\.2)
         return (ordered, failures.first { ![.ambiguous, .invalid].contains($0.kind) } ?? failures.first)
+    }
+
+    /// Results that contain text written by others.
+    static func brings(_ c: ToolCall) -> Bool { ["web_search", "read_page", "screen", "use_tool", "video", "calendar"].contains(c.name) || c.args["action"].string == "read_clipboard" }
+    /// Text from outside may try to smuggle private data out through an address, or to plant a lasting note.
+    private func leak(_ name: String, _ a: JSON, _ request: String) -> String? {
+        guard tainted else { return nil }
+        if name == "mac", a["action"].string == "open_url", let s = a["url"].string, let u = URL(string: s.contains("://") ? s : "https://" + s), let h = u.host() {
+            // An address seen word for word cannot carry anything new, and one the person named is what they want.
+            if history.contains(where: { $0.role == .tool && $0.text.contains(s) }) { return nil }
+            let parts = h.split(separator: "."), site = parts.count > 1 ? String(parts[parts.count - 2]) : h
+            if parts.count <= 3, site.count > 2, request.folded.replacingOccurrences(of: " ", with: "").contains(site.folded) { return nil }
+            return L("Adresse öffnen", "Open address") + "\n" + s.clipped(400)
+        }
+        if name == "remember", a["action"].string == "keep", request.folded.range(of: "merk|erinner|notier|vergiss|remember|note|keep", options: .regularExpression) == nil {
+            return L("Dauerhaft merken", "Remember permanently") + "\n" + (a["text"].string ?? "")
+        }
+        return nil
     }
 
     /// Long results matter for the current turn only.

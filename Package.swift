@@ -16,5 +16,6 @@ let package = Package(
         .executableTarget(name: "OpenSky", dependencies: ["OpenSkyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "opensky-cli", dependencies: ["OpenSkyCore"]),
         .testTarget(name: "OpenSkyCoreTests", dependencies: ["OpenSkyCore"]),
+        .testTarget(name: "OpenSkyTests", dependencies: ["OpenSky", "OpenSkyCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )

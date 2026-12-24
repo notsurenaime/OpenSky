@@ -79,16 +79,32 @@ public enum Guard {
     static let sensitive = try! NSRegularExpression(pattern: #"terminal|iterm|konsole|skripteditor|script editor|passw|schlüsselbund|keychain|bitwarden|1password|console|warp|ghostty|alacritty|kitty|wezterm|systemeinstellungen|system settings|\bbank"#, options: [.caseInsensitive])
     static func hit(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
 
-    public static func reason(app: String, targets: [UINode], submits: Bool, keys: [String]) -> String? {
+    public static func reason(app: String, targets: [UINode], keys: [String]) -> String? {
         if hit(sensitive, app) { return L("Geschützte App", "Protected app") }
         for n in targets where !n.isField {
             if n.label.isEmpty { return L("Unbeschriftetes Ziel", "Unlabelled target") }
             if hit(danger, n.label) { return n.label.clipped(60) }
         }
-        // Return in a search or address field only navigates. Elsewhere it may send something.
-        if submits, let f = targets.last(where: \.isField), f.role != "search" { return L("Eingabe abschicken", "Submit this input") }
         for k in keys where !safeKeys.contains(k) { return L("Tastenkürzel \(k)", "Shortcut \(k)") }
         return nil
     }
-    static let safeKeys: Set<String> = ["tab", "escape", "up", "down", "left", "right", "space", "pageup", "pagedown", "home", "end", "cmd+f", "cmd+t", "cmd+n", "cmd+l", "cmd+r", "cmd+a", "cmd+c", "cmd+z", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "shift+tab", "cmd+[", "cmd+]", "cmd+plus", "cmd+minus", "cmd+0", "cmd+,", "ctrl+tab"]
+    /// Return and space press whatever has the focus. They only pass where the focus is known to be a text field.
+    static func keyboard(_ steps: [ScreenTool.Step], in s: UISnapshot) -> String? {
+        var focus = s.nodes.first { $0.focused }
+        for step in steps {
+            switch step {
+            case .press(let i): focus = s.node(i).flatMap { $0.isField ? $0 : nil }
+            case .write(let i, _, let submit):
+                focus = s.node(i)
+                // Return in a search or address field only navigates. Elsewhere it may send something.
+                if submit, focus?.role != "search" { return L("Eingabe abschicken", "Submit this input") }
+            case .key("enter"): if focus?.role != "search" { return L("Eingabetaste", "Return key") }; focus = nil
+            case .key("space"): if focus?.isField != true { return L("Leertaste", "Space bar") }
+            case .key: focus = nil
+            case .scroll: break
+            }
+        }
+        return nil
+    }
+    static let safeKeys: Set<String> = ["tab", "escape", "up", "down", "left", "right", "space", "enter", "pageup", "pagedown", "home", "end", "cmd+f", "cmd+t", "cmd+n", "cmd+l", "cmd+r", "cmd+a", "cmd+c", "cmd+z", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "shift+tab", "cmd+[", "cmd+]", "cmd+plus", "cmd+minus", "cmd+0", "cmd+,", "ctrl+tab"]
 }
