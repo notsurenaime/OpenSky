@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import CoreGraphics
 import Foundation
+import AppKit
 import Testing
 @testable import OpenSkyCore
 
@@ -108,5 +109,119 @@ import Testing
         let s = UISnapshot(app: "A", nodes: [n(1, 200, 102), n(2, 10, 100), n(3, 12, 103), n(4, 10, 10), n(5, 400, 10, "field", secure: true), n(6, 500, 10, enabled: false), n(7, 11, 101, "row")])
         #expect(ScreenTool.worthNumbering(s).map(\.id) == [4, 2, 1])
         #expect(ScreenTool.worthNumbering(UISnapshot(app: "A", nodes: (0..<90).map { n($0, 10, Double($0) * 40) })).count == 48)
+    }
+}
+
+/// Long work on the screen has to survive obstacles, and direct switches have to tell the truth.
+@Suite struct LongControlTests {
+    actor Switches: SystemSwitches {
+        var on: [SystemTool.Item: Bool] = [.bluetooth: false, .wifi: true, .dark_mode: false], stuck = false, paired: [SystemTool.Device] = [], turned = 0
+        func isOn(_ i: SystemTool.Item) -> Bool? { on[i] }
+        func turn(_ i: SystemTool.Item, _ v: Bool) -> Bool { turned += 1; if !stuck { on[i] = v }; return true }
+        func brightness() -> Int? { 50 }
+        func setBrightness(_ p: Int) -> Bool { true }
+        func devices() -> [SystemTool.Device] { paired }
+        func connect(_ d: SystemTool.Device, _ v: Bool) -> Bool { true }
+        func open(_ p: String) -> Bool { true }
+        func jam() { stuck = true }
+        func pair(_ d: [SystemTool.Device]) { paired = d }
+    }
+    @Test func switchesDirectly() async throws {
+        let m = Switches(), t = SystemTool(m), x = ToolContext()
+        let r = try await t.run(["action": "set", "item": "bluetooth", "on": true], x)
+        #expect(r.final && r.summary.hasPrefix("Bluetooth")); #expect(await m.isOn(.bluetooth) == true)
+        // Already on: nothing is touched, and that is fine.
+        _ = try await t.run(["action": "set", "item": "bluetooth", "on": true], x)
+        #expect(await m.turned == 1)
+        await #expect(throws: SkyError.self) { try await t.run(["action": "set", "item": "night_shift", "on": true], x) }
+    }
+    @Test func neverClaimsASwitchThatDidNotMove() async {
+        let m = Switches(); await m.jam()
+        await #expect(throws: SkyError.self) { try await SystemTool(m).run(["action": "set", "item": "bluetooth", "on": true], ToolContext()) }
+    }
+    @Test func asksBeforeCuttingOffKeyboardOrInternet() async {
+        let m = Switches(), t = SystemTool(m), off: JSON = ["action": "set", "item": "bluetooth", "on": false]
+        #expect(await t.risk(off) == .routine)
+        await m.pair([.init(name: "Magic Mouse", address: "1", connected: true, input: true)])
+        #expect(await t.risk(off) != .routine)
+        #expect(await t.risk(["action": "set", "item": "wifi", "on": false]) != .routine)
+        #expect(await t.risk(["action": "set", "item": "bluetooth", "on": true]) == .routine)
+    }
+    @Test func openingIsOnlyEnoughWhenAsked() {
+        func enough(_ s: String, _ n: String, _ a: JSON) -> Bool { Assistant.enough(ToolCall(id: "1", name: n, arguments: a.text), s, alone: true) }
+        let settings: JSON = ["action": "open_app", "app": "Systemeinstellungen"]
+        #expect(!enough("Mach mein Bluetooth an", "mac", settings))
+        #expect(!enough("Schalte den Startton aus", "settings", ["action": "open", "page": "sound"]))
+        #expect(!enough("Stell die Maus auf 8", "settings", ["action": "open", "page": "mouse"]))
+        #expect(!enough("Öffne die Systemeinstellungen und mach Bluetooth an", "mac", settings))
+        #expect(enough("Öffne die Systemeinstellungen", "mac", settings))
+        #expect(enough("Mach YouTube auf", "mac", ["action": "open_url", "url": "https://www.youtube.com"]))
+        #expect(enough("Such auf Amazon nach Kabeln", "mac", ["action": "open_url", "url": "https://www.amazon.de/s?k=kabel"]))
+        #expect(enough("Safari bitte", "mac", ["action": "open_app", "app": "Safari"]))
+        #expect(enough("Mach das Licht an", "home", ["action": "on"]))
+    }
+    @Test func settingsPagesAreFreeExceptTheSensitiveOnes() {
+        func why(_ page: String, _ role: String, _ label: String) -> String? { Guard.reason(app: "Systemeinstellungen", window: page, targets: [UINode(id: 1, role: role, label: label, actions: ["press"])], keys: []) }
+        #expect(why("Bluetooth", "switch", "Bluetooth") == nil && why("Schreibtisch & Dock", "switch", "Dock ausblenden") == nil && why("Ton", "row", "Datenschutz & Sicherheit") == nil)
+        for p in ["Datenschutz & Sicherheit", "Touch ID & Passwort", "Benutzer:innen & Gruppen", "Bildschirm sperren", "Freigaben", ""] { #expect(why(p, "switch", "Zugriff") != nil, "\(p)") }
+        #expect(Guard.reason(app: "Terminal", targets: [], keys: ["enter"]) != nil)
+    }
+    @Test func findsMenuCommands() throws {
+        let all = [["Ablage", "Neue Notiz"], ["Ablage", "Exportieren als", "PDF …"], ["Bearbeiten", "Löschen"], ["Darstellung", "Löschen"]].map { MenuCommand(path: $0) }
+        #expect(try MenuCommand.find("Ablage > Neue Notiz", in: all).title == "Neue Notiz")
+        #expect(try MenuCommand.find("Exportieren als > PDF", in: all).path.count == 3)
+        #expect(try MenuCommand.find("neue notiz", in: all).title == "Neue Notiz")
+        #expect(throws: SkyError.self) { try MenuCommand.find("Löschen", in: all) }
+        #expect(throws: SkyError.self) { try MenuCommand.find("Drucken", in: all) }
+    }
+    actor MenuDesk: Desktop {
+        var chosen: [[String]] = [], app = FrontApp(name: "Notizen", pid: 3), dead = false
+        func front() -> FrontApp { app }
+        func snapshot(_ a: FrontApp) -> UISnapshot { UISnapshot(app: a.name, window: chosen.isEmpty ? "A" : "B", nodes: (1...6).map { UINode(id: $0, role: "button", label: "Knopf \($0)", frame: CGRect(x: 10, y: $0 * 30, width: 50, height: 20), actions: ["press"]) }, place: 1) }
+        func window(_ a: FrontApp) -> Int { 1 }
+        func menus(_ a: FrontApp) -> [MenuCommand] { [MenuCommand(path: ["Ablage", "Neue Notiz"]), MenuCommand(path: ["Ablage", "Alle löschen"])] }
+        func perform(_ s: ScreenTool.Step, on n: UINode?) -> Bool { if case .menu(let p) = s { chosen.append(p); return true }; return !dead }
+        func kill() { dead = true }
+        func other() { app = FrontApp(name: "Kalender", pid: 9) }
+    }
+    @Test func menuStepsNeedNoLookAndStillAsk() async throws {
+        let d = MenuDesk(), t = ScreenTool(d)
+        _ = try await t.run(["action": "act", "steps": [["do": "menu", "text": "Ablage > Neue Notiz"]], "last": true], ToolContext())
+        #expect(await d.chosen == [["Ablage", "Neue Notiz"]])
+        await #expect(throws: SkyError.self) { try await t.run(["action": "act", "steps": [["do": "menu", "text": "Alle löschen"]]], ToolContext(confirm: { _ in false })) }
+        #expect(await d.chosen.count == 1)
+    }
+    @Test func aDeadControlIsReportedNotFatal() async throws {
+        let d = MenuDesk(), t = ScreenTool(d); await d.kill()
+        _ = try await t.run(["action": "look"], ToolContext())
+        let r = try await t.run(["action": "act", "steps": [["do": "press", "id": 1]], "last": true], ToolContext())
+        #expect(!r.final && r.text.contains("another way"))
+    }
+    /// An app that pushes itself forward does not end the job. A person who clicks does.
+    @Test func tellsAProgramFromAPerson() async throws {
+        final class Hands: @unchecked Sendable { var n = 0 }
+        let hands = Hands(), x = ToolContext(handsOn: { hands.n })
+        for person in [false, true] {
+            let d = MenuDesk(), t = ScreenTool(d)
+            _ = try await t.run(["action": "look"], x)
+            await d.other(); if person { hands.n += 1 }
+            await #expect(throws: SkyError.self) { try await t.run(["action": "act", "steps": [["do": "press", "id": 1]]], x) }
+        }
+    }
+    @Test func scrollsTheMainAreaWithoutAnID() {
+        let side = (1...5).map { UINode(id: $0, role: "row", label: "s\($0)", frame: CGRect(x: 0, y: $0 * 30, width: 100, height: 20)) }, main = (6...10).map { UINode(id: $0, role: "switch", label: "m\($0)", frame: CGRect(x: 300, y: ($0 - 5) * 30, width: 300, height: 20)) }
+        #expect((ScreenTool.middle(UISnapshot(app: "a", nodes: side + main)) ?? 0) > 5)
+    }
+    /// Reads a drawn window and finds the words where they are.
+    @Test func readsTextFromAPicture() async throws {
+        let c = CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(CGColor(gray: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 800, height: 400))
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        ("Neues Spiel" as NSString).draw(at: NSPoint(x: 100, y: 320), withAttributes: [.font: NSFont.systemFont(ofSize: 36)])
+        ("Optionen" as NSString).draw(at: NSPoint(x: 500, y: 40), withAttributes: [.font: NSFont.systemFont(ofSize: 36)])
+        NSGraphicsContext.current = nil
+        let n = await Sight.text(in: c.makeImage()!, frame: CGRect(x: 1000, y: 500, width: 400, height: 200))
+        let a = try #require(n.first { $0.label == "Neues Spiel" }), b = try #require(n.first { $0.label == "Optionen" })
+        #expect(abs(a.center.x - 1100) < 25 && abs(a.center.y - 530) < 15 && abs(b.center.x - 1290) < 25 && abs(b.center.y - 670) < 15)
     }
 }

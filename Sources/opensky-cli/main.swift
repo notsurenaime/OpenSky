@@ -8,6 +8,9 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "eval":
     await evaluate(Int(arguments.dropFirst().first ?? "1") ?? 1, arguments.dropFirst(2).first)
+case "jobs":
+    // jobs [filter]   long jobs on a pretended Mac
+    await evaluateJobs(arguments.dropFirst().first, model: nil)
 case "ask":
     // Runs the real engine. Risky steps are declined unless --yes is given.
     let yes = arguments.contains("--yes"), say = arguments.dropFirst().filter { !$0.hasPrefix("--") }

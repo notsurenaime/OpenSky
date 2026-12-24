@@ -102,13 +102,32 @@ public final class Ear: @unchecked Sendable {
 /// Is something meant for the assistant? Runs on the device, before any overheard word may leave the Mac.
 public enum Attention {
     static var rules: String { L("""
-    Ein Mac-Assistent hört in einem Raum mit. Entscheide, ob die neue Äußerung an ihn gerichtet ist. ja: Anweisung zu Licht, Musik, Video, Apps, Timer oder Suche, eine Wissensfrage, eine Antwort auf seine letzte Frage, eine Korrektur oder Ergänzung zum letzten Auftrag, Dank oder Verabschiedung. nein: Gespräch mit Menschen, Anrede einer Person, Erzählung, Zitat, Fernsehton, Selbstgespräch, unvollständiges Fragment. Antworte nur mit ja oder nein.
+    Ein Mac-Assistent hört in einem Raum mit. Entscheide, ob die neue Äußerung an ihn gerichtet ist. ja: Anweisung zu Licht, Musik, Video, Apps, Timer oder Suche, eine Wissensfrage, eine Antwort auf seine letzte Frage, eine Korrektur oder Ergänzung zum letzten Auftrag, Dank oder Verabschiedung. nein: Gespräch mit Menschen, Anrede einer Person, Erzählung, Zitat, Fernsehton, Selbstgespräch, unvollständiges Fragment. Im Zweifel ja, wenn der Satz zum letzten Austausch passt. Antworte nur mit ja oder nein.
+    Beispiele: „Und in München“ → ja. „Mehr davon“ → ja. „Lies mir das vor“ → ja. „Das blaue“ → ja. „Hol mal die Kinder“ → nein. „Er kommt erst morgen“ → nein. „Und was hast du heute gemacht“ → nein.
     """, """
-    A Mac assistant is listening in a room. Decide whether the new utterance is addressed to it. yes: a command about lights, music, video, apps, timers or search, a knowledge question, an answer to its last question, a correction or addition to the last task, thanks or goodbye. no: talk between people, addressing a person, a story, a quote, TV sound, talking to oneself, an incomplete fragment. Answer only yes or no.
+    A Mac assistant is listening in a room. Decide whether the new utterance is addressed to it. yes: a command about lights, music, video, apps, timers or search, a knowledge question, an answer to its last question, a correction or addition to the last task, thanks or goodbye. no: talk between people, addressing a person, a story, a quote, TV sound, talking to oneself, an incomplete fragment. When in doubt yes, if it fits the last exchange. Answer only yes or no.
+    Examples: "And in Boston" → yes. "More of that" → yes. "Read it to me" → yes. "The blue one" → yes. "Go get the kids" → no. "He is coming tomorrow" → no. "And what did you do today" → no.
     """) }
     /// `nil` means the local model is not available on this Mac.
     public static func addressed(_ speech: String, context: String) async -> Bool? {
-        await OnDevice.shared.judge(rules, L("Letzter Austausch: ", "Last exchange: ") + (context.isEmpty ? L("keiner", "none") : context.clipped(400)) + "\n" + L("Neue Äußerung: ", "New utterance: ") + speech.clipped(400))
+        if continues(speech, context: context) { return true }
+        return await OnDevice.shared.judge(rules, L("Letzter Austausch: ", "Last exchange: ") + (context.isEmpty ? L("keiner", "none") : context.clipped(400)) + "\n" + L("Neue Äußerung: ", "New utterance: ") + speech.clipped(400))
+    }
+    /// Follow-ups that leave little doubt: short, about the matter, and without anything people say to each other.
+    /// The planner still gets the last word and can stay silent.
+    static func continues(_ s: String, context: String) -> Bool {
+        let w = s.words
+        guard let f = w.first, w.count <= 9, !context.isEmpty else { return false }
+        if w.count >= 2, w.count <= 4, TurnTaker.isPlainRefusal(s) { return true }
+        // Stories and talk between people carry persons in them.
+        guard Set(w).isDisjoint(with: ["ich", "du", "er", "ihr", "wir", "uns", "dich", "dir", "euch", "ihm", "ihn", "ihnen", "schatz", "mama", "papa", "oma", "opa", "gesagt", "hat", "hatte", "kinder", "i", "you", "he", "she", "we", "us", "him", "her", "they", "dad", "mom", "honey", "said"]) else { return false }
+        if ["und", "and"].contains(f) { return w.count >= 2 && w.count <= 6 && !["dann", "so", "then", "tschüss"].contains(w[1]) }
+        // Only verbs that belong to a Mac or a home. "Hol", "komm" and "gib" are said to people.
+        let orders: Set<String> = ["mach", "mache", "schalt", "schalte", "stell", "stelle", "spiel", "spiele", "öffne", "schließ", "schließe", "schreib", "schreibe", "klick", "klicke", "scroll", "scrolle", "such", "suche", "zeig", "zeige", "lies", "erzähl", "erzähle", "erklär", "erkläre", "übersetz", "übersetze", "dimm", "dimme", "lösch", "lösche", "kopier", "kopiere", "tipp", "tippe", "wähl", "wähle", "starte", "stopp", "stoppe", "beende", "minimier", "minimiere", "erinner", "erinnere", "geh", "wechsel", "wechsle",
+            "play", "open", "close", "turn", "set", "click", "scroll", "search", "show", "read", "write", "type", "start", "stop", "switch", "dim", "select", "explain", "translate"]
+        if orders.contains(f) { return w.count >= 2 }
+        if ["wie", "was", "wer", "wo", "wann", "warum", "wieso", "welche", "welcher", "welches", "how", "what", "who", "where", "when", "why", "which"].contains(f) { return w.count >= 3 }
+        return ["alle", "beide", "wieder", "nochmal", "mehr", "weniger", "das andere", "die andere", "den anderen", "das nächste", "die nächste", "noch eins", "all", "both", "again", "more", "less", "the other one", "next one"].contains(w.joined(separator: " "))
     }
     static var steering: String { L("""
     Ein Assistent führt gerade einen Auftrag aus. Jemand sagt dabei einen Satz, der mit einem Widerspruch beginnt. Entscheide, ob der Satz den Auftrag ändert oder ob er ein Gespräch zwischen Menschen ist. ja: Der Satz nennt etwas, das statt dessen im Auftrag stehen könnte, etwa eine andere Farbe, ein anderes Gerät, einen anderen Raum, eine andere Zahl, Zeit, Person, ein anderes Thema oder eine andere Art. nein: Der Satz erzählt etwas, antwortet einem Menschen oder spricht jemanden mit Namen an.

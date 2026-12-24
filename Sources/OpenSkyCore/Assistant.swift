@@ -58,6 +58,8 @@ public actor Assistant {
     }
 
     public func reset() { epoch += 1; history = []; tainted = false; guess?.task.cancel(); guess = nil }
+    /// The conversation as the model sees it, for tests.
+    public func transcript() -> [Message] { history }
     public var turns: Int { history.count { $0.role == .user } }
 
     static let rules = """
@@ -69,10 +71,17 @@ public actor Assistant {
     - Actions confirm themselves. Do not add text next to them. Set more=true only if a later step needs the result.
     - Correct yourself from context: "nein, die andere", "etwas heller", "nochmal" refer to the previous turns.
     - If exactly one reasonable meaning exists, take it. Ask one short question only when a wrong guess would matter and the context does not settle it. Name the options.
-    - Prefer the dedicated tool over the screen: lights and devices → home, music → music, video and TV → video, websites → mac open_url, current facts → web_search. Use screen for the app in front, for anything visible, and when nothing else fits. For other services use find_tools.
+    - Prefer the dedicated tool over the screen: lights and devices → home, music → music, video and TV → video, websites → mac open_url, switches and pages of this Mac → settings, current facts → web_search. Use screen for the app in front, for anything visible, and when nothing else fits. For other services use find_tools, but never to look at, click or set up this Mac.
     - "Pause", "weiter", "lauter" without a target mean the player listed as playing under NOW. If nothing is playing, "lauter" and "leiser" mean the Mac volume.
     - LIGHTS under NOW is live. Answer questions about lights from it without a call.
     - Never claim an effect that no result confirms. Never repeat an action that already succeeded.
+
+    Operating this Mac
+    - Whatever a person can do with mouse and keyboard, you can do with screen. Bring the app to the front (mac open_app with more=true), look, act, and go on until the goal itself shows in the state. An opened app or page is only the way there, unless opening it was the request.
+    - Long jobs are welcome. Take as many steps as they need, one view at a time, without text in between.
+    - If a step has no effect, do not repeat it. Look again and take another way: the menu step, a shortcut, the search field of the app, scrolling, visual=true. Only after three different ways say in one sentence what stands in the way.
+    - "Wo ist …", "wo kann ich …": look, then screen show on that control. Never describe a position in words.
+    - Say at the end only what the last state proves.
 
     Answering
     - Reply in the person's language. Speak like a person: one or two short sentences, no lists, no Markdown, no emojis, no filler, no offer of further help.
@@ -80,7 +89,7 @@ public actor Assistant {
     - Small talk is fine. Be warm and brief.
 
     Listening
-    - [overheard] marks a follow-up without the wake word. A check on the Mac already found it is probably for you. Anything that continues the last exchange ("und das mal zwei", "und morgen?", "heller") is for you: answer it. Call stay_silent only if it is clearly talk between people.
+    - [overheard] marks a follow-up without the wake word. A check on the Mac already found it is probably for you. Anything that continues the last exchange ("und das mal zwei", "und morgen?", "heller") and any command or question that a Mac assistant can handle is for you: do it or answer it. Call stay_silent only if it is clearly talk between people.
     - Fragments, talk between people, quotes, and background media: call stay_silent.
     - When the person ends the conversation ("danke, das war's"), call end_conversation.
 
@@ -221,8 +230,11 @@ public actor Assistant {
         history.append(ready?.user ?? message(request, app, s.live, overheard))
         var sources: [Source] = [], seen: Set<String> = [], clean = true
         var firstCalls: [ToolCall]?
-        let deadline = Date().addingTimeInterval(120)
-        for step in 0..<16 {
+        // Work on the screen may take a while. "Stopp" ends it at any time, and so does running in circles.
+        let deadline = Date().addingTimeInterval(900)
+        var stumbles = 0, views: [String] = []
+        for step in 0..<80 {
+            if step > 0, step % 8 == 0 { try await meter?.check(limit: Settings.current.monthlyLimitUSD) }
             try Task.checkCancellation()
             guard Date() < deadline else { throw SkyError(L("Das dauert zu lange. Ich habe angehalten.", "This is taking too long, so I stopped."), .timeout) }
             let completion: Completion
@@ -267,10 +279,14 @@ public actor Assistant {
             if firstCalls == nil { firstCalls = completion.calls } else { clean = false }
             let (outputs, failure) = await execute(todo, byName, context, hooks)
             try current(mine)
+            var unfinished = false
             for c in completion.calls {
                 if let o = outputs.first(where: { $0.0.id == c.id }) {
                     if let out = o.1 {
-                        history.append(Message(.tool, out.text, callID: c.id))
+                        let only = !Self.enough(c, request, alone: clean && todo.count == 1)
+                        if only { unfinished = true }
+                        history.append(Message(.tool, out.text + (only ? "\nThis only opened it. If the request wants more, go on now. If not, say so in a few words." : ""), callID: c.id))
+                        if c.name == "screen", out.text.count > 700 { views.append(c.id) }
                         sources += out.sources
                     } else { history.append(Message(.tool, "error: " + (o.2?.text ?? "failed"), callID: c.id)) }
                 } else { history.append(Message(.tool, "Already done. Do not repeat it.", callID: c.id)) }
@@ -278,16 +294,21 @@ public actor Assistant {
             try Task.checkCancellation()
             if let failure {
                 clean = false
-                // The model can fix a wrong name or argument. It cannot fix a dead connection or a refusal.
-                if ![.ambiguous, .invalid].contains(failure.kind) {
+                stumbles += 1
+                // The model can fix a wrong name or argument, and on this Mac it can take another way. It cannot fix a dead connection or a refusal.
+                let culprit = outputs.first { $0.2?.kind == failure.kind }?.0.name ?? ""
+                let another = [.message, .timeout].contains(failure.kind) && Self.local.contains(culprit)
+                if stumbles > 6 || (![.ambiguous, .invalid].contains(failure.kind) && !another) {
                     let text = (outputs.compactMap { $0.1?.summary }.filter { !$0.isEmpty } + [failure.text]).joined(separator: ". ")
                     if failure.kind == .declined, outputs.count == 1 { seal(text); return Reply(.done, text) }
                     throw SkyError(text, failure.kind)
                 }
                 continue
             }
+            stumbles = 0
+            forget(&views)
             let wantsMore = todo.contains { $0.args["more"].bool == true }
-            if !wantsMore, repeats.isEmpty, outputs.allSatisfy({ $0.1?.final == true }) {
+            if !wantsMore, !unfinished, repeats.isEmpty, outputs.allSatisfy({ $0.1?.final == true }) {
                 let text = outputs.compactMap { $0.1?.summary }.filter { !$0.isEmpty }.joined(separator: " · ")
                 history.append(Message(.assistant, text))
                 compact()
@@ -302,8 +323,30 @@ public actor Assistant {
         }
         throw SkyError(L("Ich bin noch nicht fertig, habe aber sicherheitshalber angehalten.", "I am not finished, but stopped to be safe."))
     }
+    /// Tools that work on this Mac, where a failed step usually has an alternative.
+    static let local: Set<String> = ["screen", "mac", "settings", "use_tool", "find_tools", "read_page"]
+    /// Opening something ends a request only if opening was the request. "Mach Bluetooth an" is not done when System Settings are open.
+    static func enough(_ c: ToolCall, _ request: String, alone: Bool) -> Bool {
+        let action = c.args["action"].string ?? ""
+        guard (c.name == "mac" && ["open_app", "open_url"].contains(action)) || (c.name == "settings" && action == "open"), c.args["more"].bool != true else { return true }
+        let r = " " + request.words.map(\.folded).joined(separator: " ") + " "
+        guard alone, r.range(of: " (?:und|dann|danach|anschliessend|and|then) ", options: .regularExpression) == nil else { return false }
+        let site = (c.args["url"].string.flatMap { URL(string: $0.contains("://") ? $0 : "https://" + $0) }?.host() ?? "").split(separator: ".").dropLast().last.map { String($0).folded } ?? ""
+        if !site.isEmpty, r.replacingOccurrences(of: " ", with: "").contains(site) { return true }
+        return r.range(of: " (?:offnen?|aufmachen|start(?:e|en|et)?|zeig(?:e|en|t)?|geh|gehe|wechs(?:el|le|eln)|spring|springe|bring|bringe|ruf|rufe|such|suche|find|finde|hol|hole|lad|lade|schau|open|launch|show|switch|go|search|look|bring|load) | auf $", options: .regularExpression) != nil
+            || (action == "open_app" && !(c.args["app"].string ?? "").isEmpty && request.folded.contains((c.args["app"].string ?? "").folded))
+    }
+    /// Old states of the screen are worthless and cost money. Several are dropped at once, so the cached prefix survives in between.
+    private func forget(_ views: inout [String]) {
+        guard views.count > 6 else { return }
+        let old = Set(views.dropLast(2))
+        for i in history.indices where history[i].role == .tool && history[i].callID.map(old.contains) == true {
+            history[i].text = String(history[i].text.split(separator: "\n").prefix(2).joined(separator: "\n").prefix(220)) + "\n(old state removed, look again if needed)"
+        }
+        views = Array(views.suffix(2))
+    }
     static func readOnly(_ c: ToolCall) -> Bool {
-        ["web_search", "read_page", "find_tools"].contains(c.name) || ["look", "status", "list", "act"].contains(c.args["action"].string ?? "")
+        ["web_search", "read_page", "find_tools"].contains(c.name) || ["look", "status", "list", "act", "menus"].contains(c.args["action"].string ?? "")
     }
 
     private func execute(_ calls: [ToolCall], _ byName: [String: any Tool], _ context: ToolContext, _ hooks: Hooks) async -> ([(ToolCall, ToolOutput?, SkyError?)], SkyError?) {

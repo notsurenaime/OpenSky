@@ -39,6 +39,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>NSDocumentsFolderUsageDescription</key><string>A service you connected is stored in your Documents folder. / Ein Dienst, den du verbunden hast, liegt in deinem Dokumente-Ordner.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>A service you connected is stored in your Downloads folder. / Ein Dienst, den du verbunden hast, liegt in deinem Downloads-Ordner.</string>
 <key>NSDesktopFolderUsageDescription</key><string>A service you connected is stored on your desktop. / Ein Dienst, den du verbunden hast, liegt auf deinem Schreibtisch.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>So OpenSky can switch Bluetooth and connect your headphones when you ask. / Damit OpenSky auf deinen Wunsch Bluetooth schalten und deine Kopfhörer verbinden kann.</string>
 <key>NSLocalNetworkUsageDescription</key><string>To reach Home Assistant and other services in your network. / Um Home Assistant und andere Dienste in deinem Netz zu erreichen.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>

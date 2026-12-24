@@ -55,12 +55,13 @@ final class Listener: @unchecked Sendable {
     /// When the person was last heard speaking.
     var lastVoice: Date { clock.withLock { _voice } }
     private var gather: AVAudioPCMBuffer?
+    private var pending = false, received = 0, restarts = 0, restarted = Date.distantPast
     /// Set while a recording takes the place of the microphone. Only then is every word written to the journal.
     private var simulated = false
 
     func start(hints: [String]) {
         queue.async { [self] in
-            generation += 1; let g = generation
+            generation += 1; let g = generation; pending = false
             tearDown(); set(.starting)
             // A restart in the middle of a turn keeps the turn. The new audio stream starts at zero.
             let m = taker.mode
@@ -130,15 +131,29 @@ final class Listener: @unchecked Sendable {
             self.engine = engine; self.sink = sink; self.ear = ear; position = 0
             ear.dozing = taker.mode == .asleep
             watch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-                // Devices were plugged in or removed.
-                self?.queue.asyncAfter(deadline: .now() + 0.4) { if g == self?.generation { self?.start(hints: hints) } }
+                self?.queue.async { self?.reconfigure(g, hints) }
             }
             set(.on)
             queue.asyncAfter(deadline: .now() + 30) { [self] in if g == generation { failures = 0 } }
         }
     }
+    /// Devices were plugged in or removed. Setting up the microphone can report a change itself, and headphones report several
+    /// in a row, so quick repeats wait longer and a stream that still delivers sound is left alone.
+    private func reconfigure(_ g: Int, _ hints: [String]) {
+        guard g == generation, !pending else { return }
+        pending = true
+        let quick = Date().timeIntervalSince(restarted) < 6
+        restarts = quick ? restarts + 1 : 0
+        let before = received
+        queue.asyncAfter(deadline: .now() + min(6, 0.5 * pow(2, Double(restarts)))) { [self] in
+            pending = false
+            guard g == generation, received <= before || engine?.isRunning != true else { return }
+            restarted = Date(); start(hints: hints)
+        }
+    }
     private func collect(_ b: AVAudioPCMBuffer, _ chunk: AVAudioFrameCount, _ g: Int) {
         guard g == generation, let ear else { return }
+        received += 1
         if gather == nil { gather = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: chunk + 8192) }
         guard let all = gather else { return }
         let room = min(b.frameLength, all.frameCapacity - all.frameLength)

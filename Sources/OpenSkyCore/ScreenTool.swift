@@ -9,6 +9,14 @@ public protocol Desktop: Sendable {
     /// The window that has the focus, as in `UISnapshot.place`. Quick enough to ask right before every step.
     func window(_ app: FrontApp) async -> Int
     func perform(_ step: ScreenTool.Step, on node: UINode?) async -> Bool
+    /// Every command of the menu bar.
+    func menus(_ app: FrontApp) async throws -> [MenuCommand]
+    /// Text read from the picture of the window. Empty where that is not possible or not allowed.
+    func sight(_ app: FrontApp) async -> [UINode]
+}
+public extension Desktop {
+    func menus(_ app: FrontApp) async throws -> [MenuCommand] { [] }
+    func sight(_ app: FrontApp) async -> [UINode] { [] }
 }
 
 public struct MacDesktop: Desktop {
@@ -20,6 +28,8 @@ public struct MacDesktop: Desktop {
     }
     public func snapshot(_ app: FrontApp) async throws -> UISnapshot { try await reader.snapshot(pid: app.pid, app: app.name) }
     public func window(_ app: FrontApp) async -> Int { await reader.window(pid: app.pid) }
+    public func menus(_ app: FrontApp) async throws -> [MenuCommand] { try await reader.menus(pid: app.pid) }
+    public func sight(_ app: FrontApp) async -> [UINode] { await Sight.read(pid: app.pid) }
     public func perform(_ step: ScreenTool.Step, on node: UINode?) async -> Bool {
         let app = await front()
         func click(_ n: UINode) async -> Bool { await reader.reaches(n.center, pid: app.pid) && Input.click(n.center) }
@@ -28,8 +38,19 @@ public struct MacDesktop: Desktop {
             guard let node else { return false }
             if node.actions.contains("press"), await reader.press(node.id) { return true }
             return await click(node)
+        case .double:
+            guard let node else { return false }
+            if await reader.open(node.id) { return true }
+            return await reader.reaches(node.center, pid: app.pid) && Input.click(node.center, times: 2)
+        case .context:
+            guard let node else { return false }
+            if await reader.contextMenu(node.id) { return true }
+            return await reader.reaches(node.center, pid: app.pid) && Input.click(node.center, right: true)
+        case .menu(let path): return await reader.choose(path)
+        case .wait: return true
         case .write(_, let text, let submit):
             guard let node else { return false }
+            if node.role == "slider" { return await Double(text.replacingOccurrences(of: ",", with: ".")).asyncMap { await reader.slide(node.id, $0) } ?? false }
             if !submit, await reader.setValue(node.id, text) { return true }
             _ = await reader.focus(node.id)
             try? await Task.sleep(for: .milliseconds(50))
@@ -53,24 +74,27 @@ public struct MacDesktop: Desktop {
 
 public struct ScreenTool: Tool {
     public enum Step: Sendable, Equatable {
-        case press(Int), write(Int, String, Bool), key(String), scroll(Int, Int)
-        var target: Int? { switch self { case .press(let i), .write(let i, _, _), .scroll(let i, _): i; case .key: nil } }
+        case press(Int), double(Int), context(Int), write(Int, String, Bool), key(String), scroll(Int, Int), menu([String]), wait(String, Int)
+        var target: Int? { switch self { case .press(let i), .double(let i), .context(let i), .write(let i, _, _), .scroll(let i, _): i; case .key, .menu, .wait: nil } }
     }
     let desktop: any Desktop
     let memory = Memory()
-    actor Memory { var last: (FrontApp, UISnapshot)?; func keep(_ a: FrontApp, _ s: UISnapshot) { last = (a, s) } }
+    actor Memory {
+        var last: (FrontApp, UISnapshot)?, hands = 0
+        func keep(_ a: FrontApp, _ s: UISnapshot, _ h: Int? = nil) { last = (a, s); if let h { hands = h } }
+    }
     public init(_ d: any Desktop = MacDesktop()) { desktop = d }
 
     public let name = "screen"
-    public let summary = "See and operate the frontmost app. look first, then act with the ids it returned. act returns the new window state. Batch steps only while they stay in one view, e.g. fill several fields. write replaces a field's text; submit presses Return. For questions like \"where is …\" or \"wo kann ich …\" look, then show the control: it moves the pointer there without using it. That is the answer, no text needed. Set last when these steps complete the request."
+    public let summary = "See and operate the frontmost app. look first, then act with the ids it returned. act returns the new window state. Batch steps only while they stay in one view, e.g. fill several fields. write replaces a field's text; submit presses Return. For questions like \"where is …\" or \"wo kann ich …\" look, then show the control: it moves the pointer there without using it. That is the answer, no text needed. Further steps: menu runs a command of the menu bar by its path (\"File > New\"), often the surest way; action menus lists them all. double opens a file or list entry, context opens the right-click menu, scroll without id moves the main area, wait pauses until a text appears or some seconds pass. visual=true on look also reads text from the picture of the window, for apps whose controls are missing. Set last only when these steps complete the whole request."
     public var parameters: JSON {
         Schema.object([
-            "action": Schema.choice(["look", "act", "show"]),
+            "action": Schema.choice(["look", "act", "show", "menus"]),
             "steps": ["type": "array", "maxItems": 8, "items": Schema.object([
-                "do": Schema.choice(["press", "write", "key", "scroll"]), "id": Schema.number(), "text": ["type": "string", "maxLength": 4000],
-                "submit": ["type": "boolean"], "key": Schema.text("e.g. escape, cmd+f"), "lines": Schema.number("negative scrolls down"),
+                "do": Schema.choice(["press", "write", "key", "scroll", "menu", "double", "context", "wait"]), "id": Schema.number(), "text": ["type": "string", "maxLength": 4000, "description": "write: the text or slider number, menu: the path, wait: the text to wait for"],
+                "submit": ["type": "boolean"], "key": Schema.text("e.g. escape, cmd+f"), "lines": Schema.number("negative scrolls down"), "seconds": Schema.number("wait, at most 15"),
             ], ["do"])],
-            "id": Schema.number("show"), "last": ["type": "boolean"],
+            "id": Schema.number("show"), "visual": ["type": "boolean"], "last": ["type": "boolean"],
         ], ["action"])
     }
 
@@ -79,38 +103,87 @@ public struct ScreenTool: Tool {
             func id() throws -> Int { guard let i = s["id"].int else { throw SkyError("id is required", .invalid) }; return i }
             switch s["do"].string {
             case "press": return .press(try id())
+            case "double": return .double(try id())
+            case "context": return .context(try id())
+            case "wait": return .wait(s["text"].string ?? "", max(1, min(15, s["seconds"].int ?? (s["text"].string == nil ? 2 : 10))))
+            case "menu":
+                guard let t = s["text"].string else { throw SkyError("text with the menu path is required", .invalid) }
+                return .menu([t])
             case "write":
                 guard let t = s["text"].string else { throw SkyError("text is required", .invalid) }
                 return .write(try id(), t, s["submit"].bool ?? false)
             case "key":
                 guard let k = Input.normalize(s["key"].string ?? "") else { throw SkyError("unsupported key", .invalid) }
                 return .key(k)
-            case "scroll": return .scroll(try id(), max(-40, min(40, s["lines"].int ?? -8)))
+            case "scroll": return .scroll(s["id"].int ?? -1, max(-40, min(40, s["lines"].int ?? -8)))
             default: throw SkyError("unknown step", .invalid)
             }
         }
     }
 
+    /// Reads the window. Right after a start or a click it may still be on its way.
+    private func view(_ app: FrontApp, visual: Bool = false) async throws -> UISnapshot {
+        var s: UISnapshot?
+        for i in 0..<10 {
+            do { s = try await desktop.snapshot(app) } catch let e as SkyError where e.kind == .message && i < 9 { try await Task.sleep(for: .milliseconds(200)); continue }
+            // Browsers need a moment after the first request before their tree is complete.
+            if let n = s?.nodes.count, n >= 4 || i >= 2 { break }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        guard var s else { throw SkyError("No window", .invalid) }
+        // Window buttons alone mean that the app does not describe what it shows.
+        if visual || s.nodes.count(where: \.interactive) < 6 { s.nodes += await desktop.sight(app).filter { n in !s.nodes.contains { $0.label == n.label && abs($0.center.x - n.center.x) < 30 && abs($0.center.y - n.center.y) < 14 } } }
+        return s
+    }
+    /// The person clicked or typed since OpenSky last looked.
+    private func tookOver(_ x: ToolContext) async -> Bool { await memory.hands != x.handsOn() }
+
     public func run(_ a: JSON, _ x: ToolContext) async throws -> ToolOutput {
         let app = await desktop.front()
+        let visual = a["visual"].bool == true
         if a["action"].string == "look" {
-            var s = try await desktop.snapshot(app)
-            // Browsers need a moment after the first request before their tree is complete.
-            if s.nodes.count < 4 { try await Task.sleep(for: .milliseconds(350)); s = try await desktop.snapshot(app) }
-            await memory.keep(app, s)
+            let s: UISnapshot
+            do { s = try await view(app, visual: visual) }
+            catch let e as SkyError where e.kind == .message { return ToolOutput("\(app.name) is in front but has no open window. Use the menu step (File > New, Window > …) or mac open_app.") }
+            await memory.keep(app, s, x.handsOn())
             return ToolOutput(s.render())
         }
-        guard let (seen, old) = await memory.last, seen.pid == app.pid else { throw SkyError("Use look first, the front app changed.", .invalid) }
+        if a["action"].string == "menus" {
+            return ToolOutput(MenuCommand.render(try await desktop.menus(app), app.name))
+        }
+        let planned = try Self.steps(a)
+        // Menu commands and shortcuts need no look first, so an app without a window can be used as well.
+        var kept = await memory.last
+        if kept?.0.pid != app.pid, a["action"].string == "act", planned.allSatisfy({ $0.target == nil }) {
+            kept = (app, (try? await desktop.snapshot(app)) ?? UISnapshot(app: app.name, nodes: []))
+            await memory.keep(app, kept!.1, x.handsOn())
+        }
+        guard let (seen, old) = kept, seen.pid == app.pid else { throw SkyError("The front app is \(app.name). Use look first, or mac open_app to bring the right one back.", .invalid) }
         if a["action"].string == "show" {
             guard let i = a["id"].int, let n = old.node(i) else { throw SkyError("unknown id", .invalid) }
-            let now = try await desktop.snapshot(app)
+            let now = try await view(app, visual: n.role == "seen")
             guard let n = now.same(as: n) else { throw SkyError("That control moved. Use look again.", .invalid) }
             await memory.keep(app, now)
             await x.point(n.center, n.label, false)
             return .done(n.label.isEmpty ? L("Hier", "Here") : n.label.clipped(60))
         }
-        let steps = try Self.steps(a)
-        guard !steps.isEmpty else { throw SkyError("steps are required", .invalid) }
+        guard !planned.isEmpty else { throw SkyError("steps are required", .invalid) }
+        // Menu paths become exact commands, so the rules below judge the real title.
+        let list = planned.contains { if case .menu = $0 { true } else { false } } ? try await desktop.menus(app) : []
+        var commands: [UINode] = []
+        let steps = try planned.map { s -> Step in
+            if case .menu(let p) = s {
+                let c = try MenuCommand.find(p[0], in: list)
+                guard c.enabled else { throw SkyError("The menu command \"\(c.path.joined(separator: " > "))\" is disabled right now.", .invalid) }
+                commands.append(UINode(id: 0, role: "menuitem", label: c.title, actions: ["press"]))
+                return .menu(c.path)
+            }
+            if case .scroll(-1, let n) = s {
+                guard let m = Self.middle(old) else { throw SkyError("scroll needs an id here", .invalid) }
+                return .scroll(m, n)
+            }
+            return s
+        }
         let targets = try steps.compactMap { s -> UINode? in
             guard let i = s.target else { return nil }
             guard let n = old.node(i) else { throw SkyError("Unknown id \(i). Use look again.", .invalid) }
@@ -123,11 +196,11 @@ public struct ScreenTool: Tool {
         let present = keys.contains("enter") || keys.contains("space") ? try await desktop.snapshot(app) : old
         var known = old
         for i in known.nodes.indices { known.nodes[i].focused = present.nodes.contains { $0.focused && $0.role == known.nodes[i].role && $0.label == known.nodes[i].label && $0.page == known.nodes[i].page } }
-        let reason = Guard.reason(app: app.name, targets: targets, keys: keys) ?? Guard.keyboard(steps, in: known)
+        let reason = Guard.reason(app: app.name, window: old.window, targets: targets + commands, keys: keys) ?? Guard.keyboard(steps, in: known)
         if let reason {
             let detail = steps.map { s -> String in
                 let n = s.target.flatMap(old.node)?.label.clipped(50) ?? ""
-                switch s { case .press: return "→ \(n)"; case .write(_, let t, let e): return "\(n.isEmpty ? "" : n + ": ")„\(t.clipped(120))“\(e ? " ↩" : "")"; case .key(let k): return k; case .scroll: return "" }
+                switch s { case .press, .double, .context: return "→ \(n)"; case .menu(let p): return "→ " + p.joined(separator: " › "); case .wait: return ""; case .write(_, let t, let e): return "\(n.isEmpty ? "" : n + ": ")„\(t.clipped(120))“\(e ? " ↩" : "")"; case .key(let k): return k; case .scroll: return "" }
             }.filter { !$0.isEmpty }.joined(separator: "\n")
             guard await x.confirm("\(app.name) · \(reason)\n\(detail)") else { throw SkyError(L("Abgebrochen.", "Cancelled."), .declined) }
         }
@@ -136,13 +209,26 @@ public struct ScreenTool: Tool {
         for (i, step) in steps.enumerated() {
             try Task.checkCancellation()
             let hands = x.handsOn()
-            guard await desktop.front().pid == app.pid else { throw SkyError(L("Die aktive App hat gewechselt.", "The active app changed."), .declined) }
+            let front = await desktop.front()
+            if front.pid != app.pid {
+                // A person who switches apps wants the Mac back. A program that pushes itself forward does not end the job.
+                if await tookOver(x) { throw SkyError(L("Du hast übernommen. Ich habe angehalten.", "You took over, so I stopped."), .declined) }
+                return ToolOutput("Step \(i + 1) not done, \(front.name) came to the front. Bring \(app.name) back with mac open_app, then look again.")
+            }
+            if case .wait(let text, let seconds) = step {
+                for n in 0..<(seconds * 4) {
+                    try await Task.sleep(for: .milliseconds(250))
+                    if !text.isEmpty, n % 2 == 1, let s = try? await desktop.snapshot(app), s.window.folded.contains(text.folded) || s.nodes.contains(where: { $0.label.folded.contains(text.folded) || $0.value.folded.contains(text.folded) }) { break }
+                }
+                acted.append((step, nil))
+                continue
+            }
             // Look again right before acting. Nothing is clicked from a stale position.
-            if step.target != nil || i == steps.count - 1 { current = try await desktop.snapshot(app) }
+            if step.target != nil || i == steps.count - 1 { current = try await fresh(app, old, step) }
             if i == 0 { restless = Effect.restless(old, current) }
             guard same(await desktop.window(app), old.place) else {
-                current = try await desktop.snapshot(app)
-                await memory.keep(app, current)
+                current = try await view(app)
+                await memory.keep(app, current, x.handsOn())
                 return ToolOutput("Step \(i + 1) not done, another window of \(app.name) is in front now. Go on only if it is the one the request is about.\n" + current.render())
             }
             var node: UINode?
@@ -155,7 +241,11 @@ public struct ScreenTool: Tool {
             } else if current.nodes.contains(where: { $0.focused && $0.secure }) { throw SkyError(L("Passwortfelder füllst du bitte selbst aus.", "Please fill in password fields yourself."), .declined) }
             guard hands == x.handsOn(), await desktop.front().pid == app.pid, same(await desktop.window(app), old.place) else { throw SkyError(L("Du hast übernommen. Ich habe angehalten.", "You took over, so I stopped."), .declined) }
             before = current
-            guard await desktop.perform(step, on: node) else { throw SkyError(L("Das Element reagiert nicht oder ist verdeckt.", "The control does not respond or is covered.")) }
+            guard await desktop.perform(step, on: node) else {
+                let s = try await view(app)
+                await memory.keep(app, s, x.handsOn())
+                return ToolOutput("Step \(i + 1) failed, the control does not respond or is covered. Try another way. State:\n" + s.render())
+            }
             acted.append((step, node))
         }
         // Wait for the interface to react instead of sleeping a fixed time.
@@ -164,8 +254,17 @@ public struct ScreenTool: Tool {
         for i in 0..<12 {
             try await Task.sleep(for: .milliseconds(i < 4 ? 60 : 130))
             let now = await desktop.front()
-            if now.pid != app.pid { after = try await desktop.snapshot(now); await memory.keep(now, after); return ToolOutput("The front app is now \(now.name).\n" + after.render()) }
-            after = try await desktop.snapshot(app)
+            if now.pid != app.pid {
+                after = (try? await view(now)) ?? UISnapshot(app: now.name, nodes: [])
+                await memory.keep(now, after, x.handsOn())
+                return ToolOutput("The front app is now \(now.name).\n" + after.render())
+            }
+            guard let next = try? await fresh(app, old, step) else {
+                // The last window closed, which can be exactly what was wanted.
+                await memory.keep(app, UISnapshot(app: app.name, nodes: []), x.handsOn())
+                return a["last"].bool == true ? .done(targets.last?.label.clipped(60) ?? L("Erledigt", "Done")) : ToolOutput("Done. \(app.name) has no open window now.")
+            }
+            after = next
             effect = Effect.judge(step, node, before: before, after: after, restless: restless)
             let s = after.signature
             if effect == .confirmed, a["last"].bool == true || s == last { break }
@@ -180,8 +279,8 @@ public struct ScreenTool: Tool {
                 if !e.counts { effect = e }
             }
         }
-        await memory.keep(app, after)
-        let label = targets.last?.label.clipped(60) ?? ""
+        await memory.keep(app, after, x.handsOn())
+        let label = (commands.last ?? targets.last)?.label.clipped(60) ?? ""
         let name = label.isEmpty ? L("Erledigt", "Done") : label
         if case .missing(let why) = effect {
             return ToolOutput("Sent, but not confirmed: \(why). Do not claim success and do not blindly repeat it. State:\n" + after.render(), summary: name)
@@ -189,6 +288,23 @@ public struct ScreenTool: Tool {
         if a["last"].bool == true { return .done(name) }
         return ToolOutput("Done. New state:\n" + after.render(), summary: name)
     }
+    /// Text read from the picture has to be read again before it may be used as a target.
+    private func fresh(_ app: FrontApp, _ old: UISnapshot, _ step: Step) async throws -> UISnapshot {
+        var s = try await desktop.snapshot(app)
+        if old.nodes.contains(where: { $0.role == "seen" }) { s.nodes += await desktop.sight(app) }
+        return s
+    }
+    /// A control in the middle of the main area, as the place to scroll.
+    static func middle(_ s: UISnapshot) -> Int? {
+        let all = s.nodes.contains { $0.page } ? s.nodes.filter(\.page) : s.nodes
+        guard let first = all.first else { return nil }
+        let box = all.dropFirst().reduce(first.frame) { $0.union($1.frame) }, p = CGPoint(x: box.minX + box.width * 0.62, y: box.midY)
+        return all.min { hypot($0.center.x - p.x, $0.center.y - p.y) < hypot($1.center.x - p.x, $1.center.y - p.y) }?.id
+    }
     /// 0 means that the window is not known.
     private func same(_ a: Int, _ b: Int) -> Bool { a == 0 || b == 0 || a == b }
+}
+
+extension Optional where Wrapped: Sendable {
+    func asyncMap<T>(_ f: (Wrapped) async -> T) async -> T? { if let self { await f(self) } else { nil } }
 }

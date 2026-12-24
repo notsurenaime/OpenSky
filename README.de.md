@@ -11,8 +11,8 @@ Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky 
 | **Zuhause** | Spricht direkt mit Home Assistant. Licht, Steckdosen, Szenen, Rollläden, Heizung, Saugroboter. „Erledigt“ heißt es erst, wenn das Gerät es bestätigt hat. |
 | **Musik und Video** | Jeder MCP-Player kann die Aufgabe „Musik“ oder „Video“ übernehmen. |
 | **Web** | Sucht über deine eigene SearXNG-Instanz, liest Seiten und nennt die Quellen. |
-| **Apps** | Drückt Tasten und füllt Felder über die Bedienungshilfen, mit eigenem Zeiger, und prüft am Element selbst, ob es geklappt hat. Braucht ein Klick die Maus, kommt sie sofort zurück. „Zeig Nummern“, dann „Klick 7“ hilft bei allem, was schwer zu benennen ist. |
-| **Mac** | Apps, Fenster, Lautstärke, Zwischenablage, Timer, Kalender, Erinnerungen, Notizen. |
+| **Apps** | Drückt Tasten und füllt Felder über die Bedienungshilfen, mit eigenem Zeiger, und prüft am Element selbst, ob es geklappt hat. Braucht ein Klick die Maus, kommt sie sofort zurück. „Zeig Nummern“, dann „Klick 7“ hilft bei allem, was schwer zu benennen ist. Lange Aufträge laufen, bis das Ziel auf dem Bildschirm zu sehen ist: über Menüs, mit Warten auf Seiten und auf einem anderen Weg, wenn ein Schritt scheitert. |
+| **Mac** | Bluetooth, WLAN, Dunkelmodus, Night Shift, Helligkeit und gekoppelte Kopfhörer direkt, jede Seite der Systemeinstellungen, Apps, Fenster, Lautstärke, Zwischenablage, Timer, Kalender, Erinnerungen, Notizen. |
 | **Alles andere** | Jeder MCP-Dienst, den du verbindest. |
 
 ## Gespräch

@@ -88,14 +88,14 @@ enum Input {
         }
         return true
     }
-    static func click(_ p: CGPoint) -> Bool {
+    static func click(_ p: CGPoint, times: Int = 1, right: Bool = false) -> Bool {
         borrow(p) { s in
-            for t in [CGEventType.leftMouseDown, .leftMouseUp] {
-                let e = CGEvent(mouseEventSource: s, mouseType: t, mouseCursorPosition: p, mouseButton: .left)
-                e?.flags = []; e?.setIntegerValueField(.mouseEventClickState, value: 1)
+            for n in 1...times { for t in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
+                let e = CGEvent(mouseEventSource: s, mouseType: t, mouseCursorPosition: p, mouseButton: right ? .right : .left)
+                e?.flags = []; e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
                 post(e)
                 usleep(12_000)
-            }
+            } }
         }
     }
     static func scroll(_ p: CGPoint, _ lines: Int32) -> Bool {

@@ -75,14 +75,52 @@ public struct UISnapshot: Sendable, Equatable {
     }
 }
 
+/// One command of the menu bar.
+public struct MenuCommand: Sendable, Equatable {
+    public var path: [String], enabled: Bool, checked: Bool
+    public init(path: [String], enabled: Bool = true, checked: Bool = false) { self.path = path; self.enabled = enabled; self.checked = checked }
+    public var title: String { path.last ?? "" }
+    private static func plain(_ s: String) -> String { s.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "").trimmingCharacters(in: .whitespaces).folded }
+
+    /// "Ablage > Neues Fenster", or only the last part where that is unique.
+    static func find(_ wanted: String, in all: [MenuCommand]) throws -> MenuCommand {
+        let p = wanted.split(whereSeparator: { ">→▸".contains($0) }).map { plain(String($0)) }.filter { !$0.isEmpty }
+        guard let last = p.last else { throw SkyError("menu needs a path such as File > New", .invalid) }
+        let exact = all.filter { $0.path.map(plain) == p }
+        if let e = exact.first { return e }
+        let named = all.filter { plain($0.title) == last && (p.count < 2 || $0.path.map(plain).contains(p[p.count - 2])) }
+        if named.count == 1 { return named[0] }
+        let words = (wanted.split(whereSeparator: { ">→▸".contains($0) }).last.map(String.init) ?? "").words.map(\.folded).filter { $0.count > 3 }
+        let near = named.isEmpty ? all.filter { c in words.contains { plain(c.path.joined(separator: " ")).contains($0) } } : named
+        throw SkyError("No single menu command \"\(wanted)\"." + (near.isEmpty ? " Use action menus to list them." : " Similar: " + near.prefix(12).map { $0.path.joined(separator: " > ") }.joined(separator: "; ")), .invalid)
+    }
+    static func render(_ all: [MenuCommand], _ app: String, limit: Int = 7000) -> String {
+        var out = "MENUS OF \(app)", used = out.count
+        for (top, list) in Dictionary(grouping: all.enumerated(), by: { $0.element.path.first ?? "" }).sorted(by: { ($0.value.first?.offset ?? 0) < ($1.value.first?.offset ?? 0) }) {
+            let l = "\n\(top): " + list.map { c in c.element.path.dropFirst().joined(separator: " > ").clipped(80) + (c.element.checked ? " ✓" : "") + (c.element.enabled ? "" : " (disabled)") }.joined(separator: " | ")
+            if used + l.count > limit { out += l.prefix(max(0, limit - used)) + "…"; break }
+            out += l; used += l.count
+        }
+        return out
+    }
+}
+
 /// Local rules on the actual target. The planner cannot talk its way around them.
 public enum Guard {
     static let danger = try! NSRegularExpression(pattern: #"lösch|loesch|entfern|papierkorb|vernicht|verwerf|ersetzen|überschreib|zurücksetz|entleer|formatier|kauf|bezahl|zahlung|kostenpflicht|bestell|buchen|buchung|überweis|abonn|veröffent|\bposten\b|teilen|freigeb|versend|senden|abschick|absend|hochlad|erlaub|zulassen|zugriff|bestätig|akzept|zustimm|install|ausführ|kündig|abmeld|delete|erase|destroy|remove|discard|trash|overwrite|reset|purchase|\bbuy\b|checkout|\bpay\b|place order|order now|subscribe|transfer|\bsend\b|submit|publish|share|upload|grant|allow|accept|agree|confirm|execute|sign out|log out|\bpost\b"#, options: [.caseInsensitive])
-    static let sensitive = try! NSRegularExpression(pattern: #"terminal|iterm|konsole|skripteditor|script editor|passw|schlüsselbund|keychain|bitwarden|1password|console|warp|ghostty|alacritty|kitty|wezterm|systemeinstellungen|system settings|\bbank"#, options: [.caseInsensitive])
+    static let sensitive = try! NSRegularExpression(pattern: #"terminal|iterm|konsole|skripteditor|script editor|passw|schlüsselbund|keychain|bitwarden|1password|console|warp|ghostty|alacritty|kitty|wezterm|\bbank"#, options: [.caseInsensitive])
+    /// Pages of System Settings where a wrong click weakens this Mac or an account. All others may be used freely.
+    static let guarded = try! NSRegularExpression(pattern: #"datenschutz|sicherheit|privacy|security|passw|touch id|face id|sperr|lock screen|benutz|users|gruppen|apple.?account|apple.?id|icloud|familie|family|freigabe|sharing|entwickler|developer|profil|geräteverwaltung|device management|übertragen|transfer|zurücksetzen|reset|startvolume|startup|wallet|internetaccount|internet account|anmelde|login|bildschirmzeit|screen time|vpn|filter|fernverwaltung|remote|netzwerk|network|time machine"#, options: [.caseInsensitive])
+    static let settingsApps: Set<String> = ["systemeinstellungen", "system settings"]
     static func hit(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
 
-    public static func reason(app: String, targets: [UINode], keys: [String]) -> String? {
+    public static func reason(app: String, window: String = "", targets: [UINode], keys: [String]) -> String? {
         if hit(sensitive, app) { return L("Geschützte App", "Protected app") }
+        if settingsApps.contains(app.lowercased()) {
+            // Walking through the pages changes nothing. The sidebar consists of rows.
+            for n in targets where n.role != "row" && n.role != "search" && (window.isEmpty || hit(guarded, window) || hit(guarded, n.label)) { return L("Geschützte Einstellung", "Protected setting") + (window.isEmpty ? "" : " · " + window) }
+            if targets.isEmpty, !keys.isEmpty, hit(guarded, window) { return L("Geschützte Einstellung", "Protected setting") + " · " + window }
+        }
         for n in targets where !n.isField {
             if n.label.isEmpty { return L("Unbeschriftetes Ziel", "Unlabelled target") }
             if hit(danger, n.label) { return n.label.clipped(60) }
@@ -103,12 +141,15 @@ public enum Guard {
                 // Return in a search or address field only navigates. Elsewhere it may send something.
                 if submit, focus?.role != "search" { return L("Eingabe abschicken", "Submit this input") }
             case .key("enter"): if focus?.role != "search" { return L("Eingabetaste", "Return key") }; focus = nil
+            case .key("backspace"): if focus?.isField != true { return L("Löschtaste", "Delete key") }
             case .key("space"): if focus?.isField != true { return L("Leertaste", "Space bar") }
             case .key: focus = nil
-            case .scroll: break
+            case .scroll, .wait: break
+            case .double, .context, .menu: focus = nil
             }
         }
         return nil
     }
-    static let safeKeys: Set<String> = ["tab", "escape", "up", "down", "left", "right", "space", "enter", "pageup", "pagedown", "home", "end", "cmd+f", "cmd+t", "cmd+n", "cmd+l", "cmd+r", "cmd+a", "cmd+c", "cmd+z", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "shift+tab", "cmd+[", "cmd+]", "cmd+plus", "cmd+minus", "cmd+0", "cmd+,", "ctrl+tab"]
+    static let safeKeys: Set<String> = ["tab", "escape", "up", "down", "left", "right", "space", "enter", "pageup", "pagedown", "home", "end", "cmd+f", "cmd+t", "cmd+n", "cmd+l", "cmd+r", "cmd+a", "cmd+c", "cmd+z", "cmd+shift+z", "cmd+x", "cmd+v", "cmd+s", "cmd+w", "cmd+o", "cmd+b", "cmd+i", "cmd+u", "cmd+g", "cmd+k", "cmd+m", "cmd+h",
+        "cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9", "cmd+shift+n", "cmd+shift+t", "cmd+shift+f", "cmd+shift+g", "shift+left", "shift+right", "shift+up", "shift+down", "alt+left", "alt+right", "ctrl+shift+tab", "backspace", "cmd+left", "cmd+right", "cmd+up", "cmd+down", "shift+tab", "cmd+[", "cmd+]", "cmd+plus", "cmd+minus", "cmd+0", "cmd+,", "ctrl+tab"]
 }

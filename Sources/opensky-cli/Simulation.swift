@@ -48,6 +48,7 @@ enum Sim {
             ok(MusicTool(c)) { a in ["status", "lyrics", "search"].contains(a["action"].string ?? "") ? ToolOutput("playing: Get Lucky – Daft Punk, volume 30%") : .done("Musik " + (a["action"].string ?? "")) },
             ok(VideoTool(c)) { a in ["status", "whats_on", "search"].contains(a["action"].string ?? "") ? ToolOutput("ARD: Tagesschau 20:00–20:15, danach Tatort") : .done("Video " + (a["action"].string ?? "")) },
             ok(MacTool(AppIndex())) { a in ["info", "read_clipboard"].contains(a["action"].string ?? "") ? ToolOutput("battery 80%, volume 40%") : .done("Mac " + (a["action"].string ?? "")) },
+            ok(SystemTool()) { a in a["action"].string == "status" ? ToolOutput("bluetooth off, wifi on, dark_mode off, night_shift off, brightness 60%") : .done("Einstellung " + (a["action"].string ?? "")) },
             ok(ScreenTool()) { a in
                 switch a["action"].string {
                 case "look": ToolOutput("APP Safari · WINDOW Einstellungen · URL https://example.org/settings\nPAGE\n1 link \"Profil\"\n2 switch \"Dunkler Modus\"\n3 button \"Speichern\"\n4 search \"Suche\"\n\"Willkommen in den Einstellungen\"")
@@ -132,7 +133,11 @@ let evaluation: [Case] = [
     Case("Wo kann ich das speichern?", app: "Safari") { c, _ in one(c, "screen", ["action": "show"]) && !one(c, "screen", ["action": "act"]) },
     Case("Was steht auf dieser Seite?", app: "Safari") { c, _ in one(c, "screen", ["action": "look"]) },
     Case("Wann habe ich zuletzt getankt?") { c, r in one(c, "find_tools") && one(c, "use_tool") && r.text.contains("41") },
-    Case("Bildschirm etwas dunkler") { c, _ in one(c, "find_tools") || one(c, "use_tool") },
+    Case("Bildschirm etwas dunkler") { c, _ in one(c, "settings", ["action": "brightness"]) },
+    Case("Mach mein Bluetooth an") { c, _ in one(c, "settings", ["action": "set", "item": "bluetooth", "on": true]) },
+    Case("WLAN aus") { c, _ in one(c, "settings", ["action": "set", "item": "wifi", "on": false]) },
+    Case("Ist Bluetooth an?") { c, r in one(c, "settings", ["action": "status"]) && r.text.contains("aus") },
+    Case("Verbinde meine AirPods") { c, _ in one(c, "settings", ["action": "connect"]) },
     Case("Merk dir, dass ich Kaffee ohne Milch trinke") { c, _ in one(c, "remember", ["action": "keep"]) },
     Case("Danke, das war's") { _, r in r.kind == .ended || r.kind == .answer },
     Case("Hast du schon gegessen, Lisa?", overheard: true) { c, r in r.kind == .silent && c.isEmpty },

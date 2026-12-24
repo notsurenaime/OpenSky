@@ -36,7 +36,8 @@ enum Effect: Equatable {
         let elsewhere = before.place != after.place || before.url != after.url || before.window != after.window
         let now = target.flatMap { t in after.same(as: t) ?? after.nodes.first { $0.role == t.role && $0.page == t.page && abs($0.center.x - t.center.x) < 4 && abs($0.center.y - t.center.y) < 4 } }
         switch step {
-        case .press:
+        case .wait: return .changed
+        case .press, .double, .context, .menu:
             if elsewhere { return .confirmed }
             if let t = target, let n = now {
                 if ["checkbox", "switch"].contains(t.role) {
@@ -47,6 +48,10 @@ enum Effect: Equatable {
             }
         case .write(_, let text, let submit):
             if submit, elsewhere { return .confirmed }
+            if let n = now, n.role == "slider", let want = Double(text.replacingOccurrences(of: ",", with: ".")) {
+                let is_ = Double(n.value.split(separator: " ").first ?? "") ?? .nan
+                return abs(is_ - want) <= max(0.02, abs(want) * 0.03) ? .confirmed : .missing("\"\(n.label.clipped(60))\" stands at \(n.value)")
+            }
             if !submit, let n = now {
                 return plain(n.value) == plain(text) ? .confirmed : .missing("the field \"\(n.label.clipped(60))\" contains \"\(n.value.clipped(80))\"")
             }

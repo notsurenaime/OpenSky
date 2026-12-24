@@ -67,6 +67,8 @@ public struct TurnTaker: Sendable {
     /// `at` is the position in the audio stream, in seconds.
     public mutating func set(_ m: Mode, at: Double) {
         if m == .listening { clear(at); named = true; opened = at }
+        // Someone who starts the next sentence while the reply arrives keeps its beginning.
+        else if m == .open, mode == .busy, !text.isEmpty { opened = at }
         else if m != mode, m == .asleep || m == .open || m == .busy { clear(at) }
         mode = m
     }

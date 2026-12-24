@@ -227,3 +227,20 @@ import Testing
         #expect(TurnTaker.isPlainRefusal("Nein, lieber doch nicht") && !TurnTaker.isPlainRefusal("Nein, an Paul"))
     }
 }
+
+@Suite struct FollowUpTests {
+    @Test func obviousFollowUpsNeedNoModel() {
+        let c = "Wie wird das Wetter → sonnig"
+        for s in ["Und übermorgen", "Spiel was von Queen", "Wie ist es in Berlin", "Und am Wochenende", "Erzähl mir mehr", "Schließ das Fenster wieder", "Und in der Küche auch", "Nee doch nicht", "Das andere"] { #expect(Attention.continues(s, context: c), "\(s)") }
+        for s in ["Und dann hat er gesagt er kommt nicht", "Hast du schon gegessen", "Hol bitte noch Milch", "Was hat sie denn gesagt", "Komm mal her", "Ja genau, das hab ich ihr auch gesagt", "Und wie geht es dir", "Lisa mach bitte die Tür zu", "Nein, das war gestern bei Thomas"] { #expect(!Attention.continues(s, context: c), "\(s)") }
+        #expect(!Attention.continues("Und übermorgen", context: ""))
+    }
+    /// Someone starts the next sentence while the reply is still on its way.
+    @Test func keepsTheStartOfTheNextSentence() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"])); t.set(.busy, at: 1)
+        _ = t.hear("Und in der", final: false, start: 2, end: 2.6)
+        t.set(.open, at: 2.7)
+        _ = t.hear("Und in der Küche auch", final: true, start: 2, end: 3.4)
+        #expect((1...30).flatMap { t.tick(silence: Double($0) * 0.05, now: 3.4 + Double($0) * 0.05) }.last == .commit("Und in der Küche auch", named: false))
+    }
+}

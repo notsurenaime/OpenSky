@@ -33,6 +33,8 @@ import OpenSkyCore
     @ObservationIgnored private var consent: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var gate: (String, Task<Bool, Never>)?
     @ObservationIgnored private var last = ""
+    /// Said while a request was still running.
+    @ObservationIgnored private var next: String?
     /// End of speech for the running request, to measure what the person actually waits.
     @ObservationIgnored private var spokenAt: Date?
     @ObservationIgnored private var firstText: Int?
@@ -127,7 +129,7 @@ import OpenSkyCore
     }
     /// Ends whatever is running, without touching what is shown.
     private func abandon() {
-        run += 1; running?.cancel(); running = nil; answerConsent(false); pointer.dismiss(); speaker.stop()
+        run += 1; next = nil; running?.cancel(); running = nil; answerConsent(false); pointer.dismiss(); speaker.stop()
         Task { [engine] in await engine.assistant.dropGuess() }
     }
     func cancel() {
@@ -199,8 +201,11 @@ import OpenSkyCore
         }
         switch phase {
         case .thinking:
-            // A new order replaces the running one.
-            if named { submit(s, overheard: false) }
+            // A new order replaces the running one. A follow-up without the name waits for its turn.
+            if named { submit(s, overheard: false) } else {
+                let id = run, context = heard
+                Task { if await Self.meant(s, context) { if id == self.run, self.phase == .thinking { self.next = s } else if self.phase != .thinking, self.phase != .listening, self.phase != .typing, self.phase != .confirm { self.submit(s, overheard: true) } } }
+            }
         case .typing: break
         case .listening: submit(s, overheard: false)
         default:
@@ -219,7 +224,7 @@ import OpenSkyCore
     // MARK: Running a request
 
     func submit(_ s: String, overheard: Bool) {
-        run += 1; let id = run
+        run += 1; let id = run; next = nil
         running?.cancel(); answerConsent(false); speaker.begin(); hold()
         heard = s; text = ""; sources = []; phase = .thinking
         listener.mode(.busy); firstText = nil
@@ -281,6 +286,7 @@ import OpenSkyCore
         Trace.dialog("reply", ["to": .string(heard), "kind": .string(r.kind.rawValue), "text": .string(r.text)])
         last = "\(heard) → \(r.text)"
         sources = r.sources
+        if let s = next, r.kind != .question, r.kind != .ended { next = nil; open = true; submit(s, overheard: true); return }
         switch r.kind {
         case .silent where overheard: settle()
         case .silent:
@@ -327,8 +333,17 @@ import OpenSkyCore
     /// Keeps listening for a follow-up for a while.
     private func follow() {
         open = true; listener.mode(expecting ? .listening : .open); openTimer?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.sleep() }
-        openTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + max(board.visible ? NumberBoard.time : 0, expecting ? Self.answerTime : Settings.current.continuous ? 90 : 12), execute: w)
+        close(after: max(board.visible ? NumberBoard.time : 0, expecting ? Self.answerTime : Settings.current.continuous ? 90 : Self.followTime))
+    }
+    static var followTime = 20.0
+    private func close(after s: Double, again: Int = 0) {
+        openTimer?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // Never in the middle of a sentence. A running television does not keep it open for ever.
+            again < 8 && Date().timeIntervalSince(self.listener.lastVoice) < 1.6 ? self.close(after: 1, again: again + 1) : self.sleep()
+        }
+        openTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
     }
     private func settle(sleep: Bool = false) { hold(); phase = .idle; heard = ""; text = ""; if sleep || !open { self.sleep() } else { follow() } }
     private func sleep() { open = false; expecting = false; if phase == .listening || phase == .thinking || phase == .confirm { return }; Settings.current.wakeEnabled ? listener.mode(.asleep) : listener.stop() }

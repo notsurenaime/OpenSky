@@ -8,6 +8,7 @@
 | Your request as text | The language model you configured. |
 | Device names, states, notes, front app name | Sent with a request, because planning needs them. |
 | Visible labels of the front window | Only when a request needs app control. Password fields are never read. |
+| Picture of the front window | Only for apps that do not describe their controls, and only if macOS allows it. Text is read on this Mac, then the picture is dropped. The text is treated like visible labels. |
 | Search terms | Your SearXNG instance. |
 | Keys and tokens | Login keychain. |
 | Event log (`~/Library/Logs/OpenSky/events.jsonl`) | On this Mac. Timings and error types, no content. |

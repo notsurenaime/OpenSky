@@ -199,7 +199,7 @@ private struct VoicePage: View {
             } footer: { Text(L("Der Rufname zählt nur am Satzanfang. Stille wird gar nicht erst ausgewertet, das spart Strom.", "The wake word only counts at the start of a sentence. Silence is not analysed at all, which saves power.")).foregroundStyle(.secondary) }
             Section {
                 Toggle(L("Lange Gespräche", "Long conversations"), isOn: $file.continuous)
-            } footer: { Text(L("Nach jeder Antwort kannst du 12 Sekunden ohne Rufnamen weitersprechen, mit dieser Option 90 Sekunden. Ein Modell auf diesem Mac prüft vorher, ob du OpenSky meinst.", "After each reply you can continue without the wake word for 12 seconds, or 90 with this option. A model on this Mac first checks whether you mean OpenSky.")).foregroundStyle(.secondary) }
+            } footer: { Text(L("Nach jeder Antwort kannst du 20 Sekunden ohne Rufnamen weitersprechen, mit dieser Option 90 Sekunden. Ein Modell auf diesem Mac prüft vorher, ob du OpenSky meinst.", "After each reply you can continue without the wake word for 20 seconds, or 90 with this option. A model on this Mac first checks whether you mean OpenSky.")).foregroundStyle(.secondary) }
             Section {
                 Toggle(L("Antworten vorlesen", "Speak replies"), isOn: $file.speakReplies)
                 Picker(L("Mikrofon", "Microphone"), selection: $file.microphone) { Text(L("Automatisch", "Automatic")).tag(""); ForEach(devices) { Text($0.name).tag($0.id) } }

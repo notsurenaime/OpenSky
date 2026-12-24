@@ -31,7 +31,14 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 
 **Nothing is drawn without a reason.** The logo is a glass lens that a small Metal shader draws ([Lens.swift](../Sources/OpenSky/Lens.swift)). Frames are drawn only while someone talks, a task runs or the lens is still settling. At rest the last frame stands and the app sleeps. Silence is not sent to the recogniser while nobody talks to OpenSky.
 
+**Opening is not finishing.** An opened app or page ends a request only if opening was the request. A failed step on this Mac goes back to the planner, which takes another way. Refusals, lost connections and a person who takes over still stop the job, as do 80 steps, 15 minutes or six failures in a row.
+
+**Settings have a front door.** `SystemTool` switches Bluetooth, Wi-Fi, appearance, Night Shift and brightness itself and reads the state back. Apart from Wi-Fi and paired devices these use private system functions, looked up by name, so a system without them only loses that switch.
+
 ## Known limits
+
+- Long jobs are scored on a pretended Mac (`opensky-cli jobs`): 11 of 11 in three rounds. That shows planning and recovery, not how well a real app describes its controls.
+- Follow-ups without the name: 27 of 28 were accepted and 20 of 22 remarks to other people ignored.
 
 - Apple's fast recogniser works in blocks of about a second. In 1 of 32 measured alignments the last short word was lost. OpenSky then asks again instead of guessing.
 - “OpenSky” is matched by sound, because recognisers spell it in many ways. The robotic system voices are still misheard often. “Pixel” is easier to recognise. Other names can be added, but test them first with `opensky-cli voices`.
@@ -44,6 +51,7 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 
 ```sh
 zsh scripts/test.sh                       # offline tests
+swift run -c release opensky-cli jobs     # long jobs on a pretended Mac, needs a key
 swift run -c release opensky-cli eval 2   # spoken requests against simulated devices, needs a key
 swift run -c release opensky-cli meant correct "turn on the red light" "no, the green one"
 swift run -c release opensky-cli voices /tmp/clips fast "OpenSky" "OpenSky, turn off the light"

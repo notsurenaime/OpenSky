@@ -10,6 +10,7 @@ public actor ScreenReader {
     private var refs: [Int: Element] = [:]
     private var prepared: Set<pid_t> = []
     private var windows: [(AXUIElement, Int)] = [], counted = 0
+    private var commands: [[String]: Element] = [:]
     public init() {}
     public static var trusted: Bool { AXIsProcessTrusted() }
 
@@ -120,7 +121,7 @@ public actor ScreenReader {
                 if !(label.isEmpty && !isField && acts.isEmpty) && !(role == "image" && acts.isEmpty) && !(role == "row" && label.isEmpty) {
                     let toggles = ["checkbox", "radio", "switch"].contains(role)
                     nodes.append(UINode(id: next, role: role, label: label.replacingOccurrences(of: "\n", with: " "),
-                                        value: secure ? "" : isField ? text : role == "slider" ? number.map { String($0) } ?? "" : "", frame: frame, actions: acts,
+                                        value: secure ? "" : isField ? text : role == "slider" ? number.map { Self.amount($0) + self.range(e) } ?? "" : role == "menu" ? text : "", frame: frame, actions: acts,
                                         enabled: (v[7] as? Bool) ?? true, focused: (v[8] as? Bool) ?? false, secure: secure,
                                         selected: toggles ? (number ?? 0) > 0 : (v[10] as? Bool) ?? false, page: inPage))
                     refs[next] = Element(ax: e)
@@ -153,7 +154,52 @@ public actor ScreenReader {
         return CGRect(origin: point, size: size)
     }
 
+    static func amount(_ d: Double) -> String { d == d.rounded() && abs(d) < 1e9 ? String(Int(d)) : String(format: "%.2f", d) }
+    private func range(_ e: AXUIElement) -> String {
+        guard let a: NSNumber = attribute(e, kAXMinValueAttribute), let b: NSNumber = attribute(e, kAXMaxValueAttribute) else { return "" }
+        return " (\(Self.amount(a.doubleValue)) to \(Self.amount(b.doubleValue)))"
+    }
+
+    // MARK: Menu bar
+
+    /// Every command in the menu bar, without opening a menu. The Apple menu stays out: restart and log out live there.
+    public func menus(pid: pid_t) throws -> [MenuCommand] {
+        guard Self.trusted else { throw SkyError(L("Erlaube OpenSky die Bedienungshilfen unter Datenschutz & Sicherheit, damit es Fenster sehen und bedienen kann.", "Allow OpenSky under Privacy & Security → Accessibility so it can see and operate windows."), .auth) }
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.6)
+        commands = [:]
+        guard let bar: AXUIElement = attribute(root, kAXMenuBarAttribute), let tops: [AXUIElement] = attribute(bar, kAXChildrenAttribute) else { return [] }
+        var out: [MenuCommand] = []
+        let deadline = Date().addingTimeInterval(1.6)
+        func walk(_ e: AXUIElement, _ path: [String]) {
+            guard out.count < 500, path.count < 4, Date() < deadline else { return }
+            for menu in (attribute(e, kAXChildrenAttribute) as [AXUIElement]?) ?? [] {
+                for item in ((attribute(menu, kAXChildrenAttribute) as [AXUIElement]?) ?? []).prefix(60) {
+                    guard let t: String = attribute(item, kAXTitleAttribute), !t.isEmpty else { continue }
+                    let p = path + [t], kids: [AXUIElement] = attribute(item, kAXChildrenAttribute) ?? []
+                    if kids.isEmpty {
+                        out.append(MenuCommand(path: p, enabled: attribute(item, kAXEnabledAttribute) ?? true, checked: !((attribute(item, "AXMenuItemMarkChar") as String?) ?? "").isEmpty))
+                        commands[p] = Element(ax: item)
+                    } else { walk(item, p) }
+                }
+            }
+        }
+        for t in tops.dropFirst() { if let n: String = attribute(t, kAXTitleAttribute) { walk(t, [n]) } }
+        return out
+    }
+    func choose(_ path: [String]) -> Bool { commands[path].map { [.success, .cannotComplete].contains(AXUIElementPerformAction($0.ax, kAXPressAction as CFString)) } ?? false }
+
     // MARK: Acting
+
+    func contextMenu(_ id: Int) -> Bool { refs[id].map { [.success, .cannotComplete].contains(AXUIElementPerformAction($0.ax, kAXShowMenuAction as CFString)) } ?? false }
+    func open(_ id: Int) -> Bool { refs[id].map { AXUIElementPerformAction($0.ax, "AXOpen" as CFString) == .success } ?? false }
+    func slide(_ id: Int, _ v: Double) -> Bool {
+        guard let e = refs[id]?.ax else { return false }
+        // Integer and decimal sliders both exist, the number type has to fit.
+        let old: NSNumber? = attribute(e, kAXValueAttribute)
+        let n: NSNumber = old.map { CFNumberIsFloatType($0) } == false ? NSNumber(value: Int(v.rounded())) : NSNumber(value: v)
+        return AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, n) == .success
+    }
 
     func press(_ id: Int) -> Bool {
         // An open menu or dialog keeps the app from answering in time. The press did arrive, a second one would close it again.
