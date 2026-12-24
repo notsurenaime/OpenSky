@@ -10,9 +10,14 @@ import SwiftUI
     private let hotkey = Hotkey()
     private var item: NSStatusItem?, window: NSWindow?, pressed = Date.distantPast, escapes: Any?, lastEscape = Date.distantPast, held = false
     var simulation: String?
+    private var terminator: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // Being told to stop from outside is a normal quit, so connected services end too.
+        signal(SIGTERM, SIG_IGN)
+        terminator = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        terminator?.setEventHandler { NSApp.terminate(nil) }; terminator?.resume()
         buildMenu()
         capsule.onMenu = { [weak self] e, v in guard let self else { return }; NSMenu.popUpContextMenu(self.menu(), with: e, for: v) }
         capsule.refresh()
