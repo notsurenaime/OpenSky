@@ -197,7 +197,7 @@ import OpenSkyCore
             let app: FrontApp
             if let front { app = await front.value } else { app = await MacDesktop().front() }
             let r = await engine.assistant.run(s, app: app, overheard: overheard, hooks: fixed)
-            self.finish(id, r)
+            self.finish(id, r, overheard: overheard)
         }
     }
     /// Counts real clicks and key presses, so OpenSky stops when the person takes over.
@@ -210,7 +210,7 @@ import OpenSkyCore
         text = t; phase = .answer
         if Settings.current.speakReplies { speaker.grow(t, final: false) }
     }
-    private func finish(_ id: Int, _ r: Reply) {
+    private func finish(_ id: Int, _ r: Reply, overheard: Bool) {
         guard id == run else { return }
         running = nil; onReply(r)
         var f: [String: JSON] = ["kind": .string(r.kind.rawValue), "model_ms": .int(r.ms), "calls": .int(r.modelCalls), "cached_plan": .bool(r.fromCache), "speculative": .bool(r.speculative)]
@@ -221,7 +221,11 @@ import OpenSkyCore
         last = "\(heard) → \(r.text)"
         sources = r.sources
         switch r.kind {
-        case .silent: settle()
+        case .silent where overheard: settle()
+        case .silent:
+            // Someone who says the name always gets a reaction.
+            let t = L("Das habe ich nicht verstanden. Noch einmal?", "I did not catch that. Once more?")
+            show(.answer, t, 6); speak(t); open = true; if !speaking { listener.mode(.listening) }
         case .ended: open = false; r.text.isEmpty ? settle(sleep: true) : show(.done, r.text, 1.2, sleep: true)
         case .failed: fail(r.text)
         case .done: show(.done, r.text, min(3.2, 1.3 + Double(r.text.count) * 0.02)); follow()

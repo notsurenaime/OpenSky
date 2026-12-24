@@ -28,7 +28,7 @@ func listen(_ path: String, wake: [String], hints: [String], mode: TurnTaker.Mod
     }
     let st = State(TurnTaker(wake: WakeWord(wake)), Verdict(file: path))
     st.taker.set(mode, at: 0)
-    let ear = Ear(language: .german, hints: hints, fast: fast) { e in
+    let ear = Ear(language: Settings.language, hints: hints, fast: fast) { e in
         st.lock.lock(); defer { st.lock.unlock() }
         switch e {
         case .heard(let h): st.v.raw.append((h.final ? "■" : "·") + h.text); st.apply(st.taker.hear(h.text, final: h.final, start: h.start, end: h.end))

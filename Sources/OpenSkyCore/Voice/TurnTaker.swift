@@ -65,14 +65,19 @@ public struct TurnTaker: Sendable {
     public mutating func hear(_ raw: String, final: Bool, start: Double, end: Double) -> [Act] {
         // Late results for words that were already handled.
         if end <= ignoreBefore + 0.05 || (start < ignoreBefore - 0.6 && end < ignoreBefore + 0.4) { return [] }
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Some languages deliver loose punctuation as its own segment.
+        let s = Self.tidy(raw)
         if s.isEmpty { if final { floating = "" }; return [] }
+        let covers = end >= spokenUntil - 0.1
         spokenUntil = max(spokenUntil, end)
+        /// Now and then the final wording collapses to a fragment. Then the running wording was right.
+        func best(_ x: String) -> String { final && covers && floating.words.count >= 3 && x.words.count * 2 < floating.words.count ? floating : x }
         var acts: [Act] = []
         if let tail = wake.tail(([settled.last ?? ""] + [s]).filter { !$0.isEmpty }.joined(separator: " ")) ?? wake.tail(s) {
             // Everything before the wake phrase belongs to someone else.
             if !named || mode == .asleep { acts.append(.wake) }
             named = true
+            let tail = best(Self.tidy(tail))
             settled = final ? [tail].filter { !$0.isEmpty } : []
             floating = final ? "" : tail
             if mode == .asleep { mode = .listening; opened = end }
@@ -80,10 +85,15 @@ public struct TurnTaker: Sendable {
             // "Open" and "Sky" may arrive as two segments. Keep only the latest short one.
             settled = final && s.count < 12 ? [s] : []
             return []
-        } else if final { settled.append(s); floating = "" } else { floating = s }
+        } else if final { settled.append(best(s)); floating = "" } else { floating = s }
         let t = text
         if t != lastText { lastText = t; if !t.isEmpty { acts.append(.partial(t)) } }
         return acts
+    }
+
+    static func tidy(_ s: String) -> String {
+        guard let a = s.firstIndex(where: { $0.isLetter || $0.isNumber || "\"„“€$-+".contains($0) }), s.contains(where: { $0.isLetter || $0.isNumber }) else { return "" }
+        return s[a...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Called about every 50 ms with the length of the current silence and the stream position.

@@ -93,6 +93,25 @@ import Testing
         _ = t.hear("Pixel, wie viel ist siebzehn mal vier?", final: true, start: 0, end: 3.6)
         #expect(commits(t.tick(silence: 0.65, now: 3.65)) == ["wie viel ist siebzehn mal vier?"])
     }
+    @Test func loosePunctuationIsNotSpeech() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"]))
+        #expect(t.hear("Open Sky", final: true, start: 0, end: 1) == [.wake])
+        #expect(t.hear("...", final: true, start: 1, end: 1.4).isEmpty)
+        #expect(commits(quiet(&t, from: 1.4, for: 2).0).isEmpty)
+        #expect(t.hear(". and, how many?", final: true, start: 4, end: 5) == [.partial("and, how many?")])
+    }
+    @Test func aCollapsedFinalDoesNotLoseTheSentence() {
+        var t = TurnTaker(wake: WakeWord(["OpenSky"]))
+        _ = t.hear("Open Sky.", final: true, start: 0, end: 1)
+        _ = t.hear("Set a timer for 10 minutes.", final: false, start: 1, end: 3)
+        _ = t.hear("to....", final: true, start: 1, end: 3)
+        #expect(t.text == "Set a timer for 10 minutes.")
+        // A final that only covers the first part is not a collapse.
+        var u = TurnTaker(wake: WakeWord(["OpenSky"]))
+        _ = u.hear("Open Sky, set a timer for 10 minutes", final: false, start: 0, end: 3)
+        _ = u.hear("Open Sky, set", final: true, start: 0, end: 1)
+        #expect(u.text == "set")
+    }
     @Test func farewells() {
         for s in ["Danke, das war's.", "danke", "Das wars", "Okay danke", "Tschüss!", "Alles klar, vielen Dank"] { #expect(TurnTaker.isFarewell(s), "\(s)") }
         for s in ["Danke, und jetzt das Licht aus", "das war der falsche Song", "sag Anna danke"] { #expect(!TurnTaker.isFarewell(s), "\(s)") }
