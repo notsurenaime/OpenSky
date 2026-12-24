@@ -35,7 +35,7 @@ public actor Assistant {
     private var history: [Message] = []
     private var lastTurn = Date.distantPast
     private var guess: Guess?
-    private struct Guess { var key: String, turn: Int, user: Message, system: String, schema: JSON, task: Task<Completion, Error> }
+    private struct Guess { var key: String, turn: Int, user: Message, system: String, schema: JSON, text: Streamed, task: Task<Completion, Error> }
 
     /// Everything about the outside world that goes into a request.
     public struct Surroundings: Sendable {
@@ -129,8 +129,9 @@ public actor Assistant {
         if let meter, (try? await meter.check(limit: Settings.current.monthlyLimitUSD)) == nil { return }
         let system = Self.system(s.stable), user = message(request, app, s.live, overheard)
         let messages = [Message(.system, system)] + history + [user], model = self.model, meter = self.meter
-        guess = Guess(key: key, turn: history.count, user: user, system: system, schema: schema, task: Task {
-            let c = try await model.complete(messages, tools: schema, onText: nil)
+        let text = Streamed()
+        guess = Guess(key: key, turn: history.count, user: user, system: system, schema: schema, text: text, task: Task {
+            let c = try await model.complete(messages, tools: schema) { text.add($0) }
             await meter?.add(c.usage)
             return c
         })
@@ -211,11 +212,12 @@ public actor Assistant {
             let completion: Completion
             if step == 0, let g = ready {
                 let task = g.task
+                // Show what is already there and follow the rest live.
+                g.text.attach(hooks.onText)
                 do { completion = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
                 catch is CancellationError where !Task.isCancelled { throw SkyError(L("Bitte noch einmal.", "Please say that again.")) }
                 // The guess is already on the meter.
                 count(completion.usage)
-                if completion.calls.isEmpty { hooks.onText(completion.text) }
             } else {
                 let live = Streamed(hooks.onText)
                 completion = try await model.complete([system] + history, tools: offered) { live.add($0) }
@@ -342,10 +344,12 @@ public actor Assistant {
 }
 
 /// Collects streamed pieces so the interface always receives the whole text.
+/// Collects streamed text. A listener may join late and then gets everything so far.
 private final class Streamed: @unchecked Sendable {
     private let lock = NSLock()
     private var text = ""
-    private let out: @Sendable (String) -> Void
-    init(_ o: @escaping @Sendable (String) -> Void) { out = o }
-    func add(_ s: String) { lock.lock(); text += s; let t = text; lock.unlock(); out(Assistant.speakable(t)) }
+    private var out: (@Sendable (String) -> Void)?
+    init(_ o: (@Sendable (String) -> Void)? = nil) { out = o }
+    func add(_ s: String) { let (t, o) = lock.withLock { text += s; return (text, out) }; o?(Assistant.speakable(t)) }
+    func attach(_ o: @escaping @Sendable (String) -> Void) { let t = lock.withLock { out = o; return text }; if !t.isEmpty { o(Assistant.speakable(t)) } }
 }

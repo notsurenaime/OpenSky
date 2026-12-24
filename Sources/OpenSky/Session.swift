@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import AppKit
+import Observation
+import OpenSkyCore
+
+/// Runs the conversation: who talks, what is shown and when it ends.
+@MainActor @Observable final class Session {
+    enum Phase: Equatable { case idle, listening, typing, thinking, confirm, answer, done, error }
+    private(set) var phase: Phase = .idle
+    private(set) var heard = ""
+    private(set) var text = ""
+    private(set) var sources: [Source] = []
+    /// A follow-up needs no name for a moment after each reply.
+    private(set) var open = false
+    private(set) var speaking = false
+    private(set) var mic: Listener.State = .off
+    private(set) var timerRinging: SkyTimer?
+    var draft = ""
+    var hovering = false { didSet { if !hovering, oldValue, phase == .answer || phase == .error { rest(after: 1.6) } } }
+
+    @ObservationIgnored let engine: Engine
+    @ObservationIgnored let listener = Listener()
+    @ObservationIgnored let level = LevelBox()
+    @ObservationIgnored private let pointer = Pointer()
+    @ObservationIgnored private let speaker = Speaker()
+    @ObservationIgnored private var running: Task<Void, Never>?
+    @ObservationIgnored private var run = 0
+    @ObservationIgnored private var restTimer: DispatchWorkItem?
+    @ObservationIgnored private var openTimer: DispatchWorkItem?
+    @ObservationIgnored private var consent: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var gate: (String, Task<Bool, Never>)?
+    @ObservationIgnored private var last = ""
+    /// End of speech for the running request, to measure what the person actually waits.
+    @ObservationIgnored private var spokenAt: Date?
+    @ObservationIgnored private var firstText: Int?
+    @ObservationIgnored private var front: Task<FrontApp, Never>?
+    @ObservationIgnored private var bell: NSSound?
+    /// Set by automated tests to observe finished turns.
+    @ObservationIgnored var onReply: (Reply) -> Void = { _ in }
+
+    init(engine: Engine) {
+        self.engine = engine
+        listener.onAct = { [weak self] a in MainActor.assumeIsolated { self?.act(a) } }
+        listener.onLevel = { [weak self] v in MainActor.assumeIsolated { self?.level.hear(v) } }
+        listener.onState = { [weak self] s in MainActor.assumeIsolated { self?.mic = s; if s != .on, self?.phase == .listening, s != .starting { self?.fail(Self.explain(s)) } } }
+        speaker.onChange = { [weak self] on in MainActor.assumeIsolated { self?.speaking = on; if !on, self?.phase == .answer { self?.rest(after: 2.5); self?.follow() } } }
+        Task { [weak self, engine] in await engine.timers.start { t in Task { @MainActor in self?.ring(t) } } }
+    }
+    static func explain(_ s: Listener.State) -> String {
+        switch s {
+        case .denied: L("Das Mikrofon ist nicht freigegeben.", "Microphone access is off.")
+        case .failed(let t): L("Mikrofon: ", "Microphone: ") + t
+        default: L("Das Mikrofon ist aus.", "The microphone is off.")
+        }
+    }
+
+    var mood: Mood {
+        switch phase {
+        case .idle: timerRinging != nil ? .confirm : open ? .attentive : (mic == .on || mic == .starting || !Settings.current.wakeEnabled) ? .idle : .muted
+        case .listening: .listening
+        case .typing: .attentive
+        case .thinking: .thinking
+        case .confirm: .confirm
+        case .answer: speaking ? .speaking : .attentive
+        case .done: .done
+        case .error: .error
+        }
+    }
+
+    // MARK: Microphone
+
+    func listenForWake() {
+        guard Settings.current.wakeEnabled else { if mic != .off { listener.stop() }; return }
+        Task { listener.start(hints: await hints()) }
+    }
+    /// Names that the recogniser should know: wake words, devices and rooms.
+    private func hints() async -> [String] {
+        var h = Settings.current.wakeWords
+        for e in await engine.home.entities() where HomeAssistant.controllable.contains(e.domain) { h.append(e.name); if !e.area.isEmpty { h.append(e.area) } }
+        var seen = Set<String>()
+        return Array(h.filter { seen.insert($0).inserted }.prefix(100))
+    }
+    private func ready() {
+        front = Task { await MacDesktop().front() }
+        Task { [engine] in await engine.prime() }
+    }
+
+    // MARK: Entry points
+
+    /// Click on the logo or the shortcut.
+    func toggle() {
+        if timerRinging != nil { silenceTimer(); return }
+        switch phase {
+        case .thinking, .listening: cancel()
+        case .confirm: answerConsent(true)
+        default: speaking ? cancel() : beginListening()
+        }
+    }
+    func beginListening() {
+        speaker.stop(); hold(); ready()
+        heard = ""; text = ""; sources = []; phase = .listening
+        if mic == .on { listener.mode(.listening) } else {
+            Task { listener.start(hints: await hints()); listener.mode(.listening) }
+        }
+    }
+    func finishSpeaking() { if phase == .listening { listener.finishNow() } }
+    func beginTyping() { speaker.stop(); hold(); ready(); listener.mode(.busy); draft = ""; phase = .typing }
+    func submitDraft() {
+        let s = draft.trimmingCharacters(in: .whitespacesAndNewlines); draft = ""
+        s.isEmpty ? settle() : submit(s, overheard: false)
+    }
+    func cancel() {
+        Trace.event("cancelled", ["phase": .string("\(phase)")])
+        run += 1; running?.cancel(); running = nil; answerConsent(false); pointer.dismiss(); speaker.stop()
+        Task { [engine] in await engine.assistant.dropGuess() }
+        settle()
+    }
+    func forget() { cancel(); last = ""; Task { [engine] in await engine.assistant.reset() } }
+
+    // MARK: Voice
+
+    private func act(_ a: TurnTaker.Act) {
+        if speaking, case .partial(let s) = a, Attention.isEcho(s, of: speaker.spoken) { return }
+        switch a {
+        case .wake:
+            ready()
+            if phase == .idle || phase == .answer || phase == .done || phase == .error { speaker.stop(); hold(); heard = ""; text = ""; sources = []; phase = .listening; listener.mode(.listening, keep: true) }
+        case .partial(let s):
+            if phase == .thinking || speaking || timerRinging != nil, TurnTaker.isStop(s) { timerRinging != nil ? silenceTimer() : cancel(); return }
+            if phase == .listening { heard = s }
+        case .anticipate(let s, let named):
+            guard phase == .listening || (phase != .thinking && phase != .confirm && phase != .typing) else { return }
+            if named || phase == .listening { guess(s, overheard: false) }
+            else if !speaking || !Attention.isEcho(s, of: speaker.spoken) {
+                let context = last
+                let t = Task { await Self.meant(s, context) }
+                gate = (s, t)
+                Task { if await t.value, self.gate?.0 == s { self.guess(s, overheard: true) } }
+            }
+        case .commit(let s, let named): commit(s, named: named)
+        case .dismiss: if phase == .listening { settle() }
+        case .finalize: break
+        }
+    }
+    private static func meant(_ s: String, _ context: String) async -> Bool { await Attention.addressed(s, context: context) ?? Attention.looksLikeCommand(s) }
+    private func guess(_ s: String, overheard: Bool) {
+        Task { [engine, front] in
+            let app: FrontApp
+            if let front { app = await front.value } else { app = await MacDesktop().front() }
+            await engine.assistant.anticipate(s, app: app, overheard: overheard)
+        }
+    }
+    private var waited: Int? { spokenAt.map { Int(Date().timeIntervalSince($0) * 1000) } }
+    private func commit(_ s: String, named: Bool) {
+        spokenAt = listener.lastVoice
+        Trace.dialog("heard", ["text": .string(s), "named": .bool(named), "phase": .string("\(phase)"), "open": .bool(open)])
+        if timerRinging != nil { silenceTimer(); if TurnTaker.isStop(s) { listener.mode(.asleep); return } }
+        if speaking, !named, Attention.isEcho(s, of: speaker.spoken) { return }
+        if phase == .confirm {
+            if let yes = Attention.consent(s) { answerConsent(yes) }
+            return
+        }
+        if TurnTaker.isStop(s), phase == .thinking || phase == .answer || speaking { cancel(); return }
+        if TurnTaker.isFarewell(s), named || open { speaker.stop(); Task { [engine] in await engine.assistant.dropGuess() }; settle(sleep: true); return }
+        switch phase {
+        case .thinking: if named { submit(s, overheard: false) }        // A new order replaces the running one.
+        case .typing: break
+        case .listening: submit(s, overheard: false)
+        default:
+            if named { submit(s, overheard: false); return }
+            guard open || speaking else { return }
+            let context = last, prepared = gate.flatMap { PlanCache.key($0.0) == PlanCache.key(s) ? $0.1 : nil } ?? Task { await Self.meant(s, context) }
+            gate = nil
+            Task {
+                let mine = await prepared.value
+                Trace.dialog("attention", ["text": .string(s), "mine": .bool(mine)])
+                if mine, self.phase != .thinking, self.phase != .listening { self.submit(s, overheard: true) }
+            }
+        }
+    }
+
+    // MARK: Running a request
+
+    func submit(_ s: String, overheard: Bool) {
+        run += 1; let id = run
+        running?.cancel(); answerConsent(false); speaker.begin(); hold()
+        heard = s; text = ""; sources = []; phase = .thinking
+        listener.mode(.busy); firstText = nil
+        var hooks = Hooks()
+        hooks.onText = { t in Task { @MainActor in self.stream(id, t) } }
+        hooks.confirm = { q in await self.ask(id, q) }
+        hooks.point = { p, l, c in await self.pointer.fly(to: p, label: l, click: c) }
+        hooks.handsOn = { Self.hands() }
+        let fixed = hooks, front = self.front
+        self.front = nil
+        running = Task { [engine] in
+            let app: FrontApp
+            if let front { app = await front.value } else { app = await MacDesktop().front() }
+            let r = await engine.assistant.run(s, app: app, overheard: overheard, hooks: fixed)
+            self.finish(id, r)
+        }
+    }
+    /// Counts real clicks and key presses, so OpenSky stops when the person takes over.
+    nonisolated static func hands() -> Int {
+        [CGEventType.leftMouseDown, .rightMouseDown, .keyDown].reduce(0) { $0 + Int(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
+    }
+    private func stream(_ id: Int, _ t: String) {
+        guard id == run, phase == .thinking || phase == .answer else { return }
+        if firstText == nil { firstText = waited }
+        text = t; phase = .answer
+        if Settings.current.speakReplies { speaker.grow(t, final: false) }
+    }
+    private func finish(_ id: Int, _ r: Reply) {
+        guard id == run else { return }
+        running = nil; onReply(r)
+        var f: [String: JSON] = ["kind": .string(r.kind.rawValue), "model_ms": .int(r.ms), "calls": .int(r.modelCalls), "cached_plan": .bool(r.fromCache), "speculative": .bool(r.speculative)]
+        if let w = waited { f["since_speech_ms"] = .int(w) }
+        if let t = firstText { f["first_text_ms"] = .int(t) }
+        Trace.event("turn", f); spokenAt = nil
+        Trace.dialog("reply", ["to": .string(heard), "kind": .string(r.kind.rawValue), "text": .string(r.text)])
+        last = "\(heard) → \(r.text)"
+        sources = r.sources
+        switch r.kind {
+        case .silent: settle()
+        case .ended: open = false; r.text.isEmpty ? settle(sleep: true) : show(.done, r.text, 1.2, sleep: true)
+        case .failed: fail(r.text)
+        case .done: show(.done, r.text, min(3.2, 1.3 + Double(r.text.count) * 0.02)); follow()
+        case .question:
+            show(.answer, r.text, 14); speak(r.text)
+            open = true; if !speaking { listener.mode(.listening) }
+        case .answer: show(.answer, r.text, min(24, 4 + Double(r.text.count) * 0.055)); speak(r.text); if !speaking { follow() }
+        }
+    }
+    private func speak(_ t: String) { if Settings.current.speakReplies { speaker.grow(t, final: true) } }
+    private func show(_ p: Phase, _ t: String, _ seconds: Double, sleep: Bool = false) { text = t; phase = p; if !speaking { rest(after: seconds, sleep: sleep) } }
+    private func fail(_ t: String) { pointer.dismiss(); show(.error, t, 5); follow() }
+
+    // MARK: Confirmation
+
+    private func ask(_ id: Int, _ q: String) async -> Bool {
+        guard id == run else { return false }
+        hold(); text = q; phase = .confirm
+        listener.mode(.listening)
+        if Settings.current.speakReplies { speaker.begin(); speaker.grow(q, final: true) }
+        let yes = await withCheckedContinuation { c in
+            consent = c
+            let w = DispatchWorkItem { [weak self] in self?.answerConsent(false) }
+            restTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + 40, execute: w)
+        }
+        if id == run { hold(); text = ""; phase = .thinking; listener.mode(.busy) }
+        return yes
+    }
+    func answerConsent(_ yes: Bool) { let c = consent; consent = nil; c?.resume(returning: yes) }
+
+    // MARK: Coming to rest
+
+    private func hold() { restTimer?.cancel(); restTimer = nil; openTimer?.cancel(); openTimer = nil; gate = nil }
+    private func rest(after s: Double, sleep: Bool = false) {
+        restTimer?.cancel()
+        let w = DispatchWorkItem { [weak self] in guard let self, !self.hovering, !self.speaking else { return }; self.phase = .idle; if sleep { self.sleep() } }
+        restTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
+    }
+    /// Keeps listening for a follow-up for a while.
+    private func follow() {
+        open = true; listener.mode(.open); openTimer?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.sleep() }
+        openTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + (Settings.current.continuous ? 90 : 12), execute: w)
+    }
+    private func settle(sleep: Bool = false) { hold(); phase = .idle; heard = ""; text = ""; if sleep || !open { self.sleep() } else { follow() } }
+    private func sleep() { open = false; if phase == .listening || phase == .thinking || phase == .confirm { return }; Settings.current.wakeEnabled ? listener.mode(.asleep) : listener.stop() }
+
+    // MARK: Timers
+
+    private func ring(_ t: SkyTimer) {
+        timerRinging = t; hold(); text = t.label.isEmpty ? L("Timer abgelaufen", "Timer finished") : t.label; phase = .answer
+        listener.mode(.open); open = true
+        bell = NSSound(named: "Glass"); bell?.loops = true; bell?.play()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in if self?.timerRinging == t { self?.silenceTimer() } }
+    }
+    func silenceTimer() { bell?.stop(); bell = nil; timerRinging = nil; settle(sleep: true) }
+
+    /// Puts the interface into a given state for screenshots.
+    func pose(_ p: Phase, heard: String = "", text: String = "", sources: [Source] = [], open: Bool = false, speaking: Bool = false) {
+        hold(); self.heard = heard; self.text = text; self.sources = sources; self.open = open; self.speaking = speaking; mic = .on; phase = p
+    }
+}

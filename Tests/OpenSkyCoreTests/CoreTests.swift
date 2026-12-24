@@ -255,6 +255,14 @@ final class Sockets: @unchecked Sendable { private var s: [FakeHome]; private le
         let s = await a.run("Wie geht's?", app: FrontApp())
         #expect(!s.speculative); #expect(await p.runs.value == 1)
     }
+    @Test func aGuessedAnswerIsShownWithoutWaiting() async throws {
+        let m = ScriptedModel([Completion(text: "Sonnig.")]), a = Assistant(model: m, tools: [])
+        await a.anticipate("Wie wird das Wetter?", app: FrontApp())
+        try await Task.sleep(for: .milliseconds(30))
+        let shown = Relay(); var h = Hooks(); h.onText = { shown.add($0) }
+        let r = await a.run("Wie wird das Wetter", app: FrontApp(), hooks: h)
+        #expect(r.speculative && r.text == "Sonnig." && shown.all == ["Sonnig."])
+    }
     @Test func refusedStepsDoNotRun() async {
         let m = ScriptedModel([call("probe")]); var p = Probe(); p.danger = "Alles löschen"
         let asked = Box("")
@@ -373,3 +381,38 @@ final class Sockets: @unchecked Sendable { private var s: [FakeHome]; private le
     }
 }
 final class Hand: @unchecked Sendable { private var n = 0; private let l = NSLock(); func bump() { l.lock(); n += 1; l.unlock() }; func get() -> Int { l.lock(); defer { l.unlock() }; return n } }
+
+@Suite struct ImporterTests {
+    @Test func readsCodexServers() throws {
+        let f = Importer.codex("""
+        model = "x"
+        [mcp_servers.tools]
+        command = "/usr/bin/python3" # comment
+        args = [
+          "-B", 'a b.py',
+        ]
+        enabled = true
+        [mcp_servers.tools.env]
+        MODE = "fast"
+        API_TOKEN = "s3cret"
+        [mcp_servers.tools.tools.status]
+        approval_mode = "approve"
+        [mcp_servers."log server"]
+        url = "https://example.com/mcp"
+        http_headers = { Authorization = "Bearer abc" }
+        [mcp_servers.off]
+        command = "x"
+        enabled = false
+        [other]
+        command = "no"
+        """)
+        #expect(f.map(\.id) == ["tools", "log-server"])
+        #expect(f[0].config.command == "/usr/bin/python3" && f[0].config.args == ["-B", "a b.py"])
+        #expect(f[0].config.env == ["MODE": "fast"] && f[0].needsKeychain)
+        #expect(f[1].config.url == "https://example.com/mcp" && f[1].needsKeychain)
+        // Secrets must never reach the settings file.
+        for x in f { let t = String(decoding: try JSONEncoder().encode(x.config), as: UTF8.self); #expect(!t.contains("s3cret") && !t.contains("abc")) }
+    }
+}
+
+final class Relay: @unchecked Sendable { private let l = NSLock(); private var v: [String] = []; func add(_ s: String) { l.withLock { v.append(s) } }; var all: [String] { l.withLock { v } } }

@@ -84,6 +84,19 @@ import Testing
         _ = t.hear("Pixel, heller", final: true, start: 9, end: 10)
         #expect(quiet(&t, from: 10, for: 1.5).0.contains(.commit("heller", named: true)))
     }
+    @Test func waitsForWordsStillBeingRecognised() {
+        var t = TurnTaker(wake: WakeWord(["Pixel"]))
+        // Speech lasted until 3.0, but the recogniser has only covered 2.2 seconds so far.
+        _ = t.hear("Pixel, wie viel ist siebzehn", final: false, start: 0, end: 2.2)
+        #expect(t.tick(silence: 0.2, now: 3.2) == [.finalize])
+        #expect(commits(t.tick(silence: 0.6, now: 3.6)).isEmpty)
+        _ = t.hear("Pixel, wie viel ist siebzehn mal vier?", final: true, start: 0, end: 3.6)
+        #expect(commits(t.tick(silence: 0.65, now: 3.65)) == ["wie viel ist siebzehn mal vier?"])
+    }
+    @Test func farewells() {
+        for s in ["Danke, das war's.", "danke", "Das wars", "Okay danke", "Tschüss!", "Alles klar, vielen Dank"] { #expect(TurnTaker.isFarewell(s), "\(s)") }
+        for s in ["Danke, und jetzt das Licht aus", "das war der falsche Song", "sag Anna danke"] { #expect(!TurnTaker.isFarewell(s), "\(s)") }
+    }
     @Test func stopWords() {
         for s in ["Stopp!", "stop", "Halt", "Abbrechen bitte", "warte", "Hör auf"] { #expect(TurnTaker.isStop(s), "\(s)") }
         for s in ["Stopp die Musik", "warte auf Anna", "", "halte das Fenster fest"] { #expect(!TurnTaker.isStop(s), "\(s)") }
@@ -96,5 +109,13 @@ import Testing
         #expect(l.silence == 0 && l.level > 0.4)
         for _ in 0..<10 { l.add(db: -45, seconds: 0.04) }
         #expect(abs(l.silence - 0.4) < 0.01)
+    }
+    @Test func consentAndEcho() {
+        for s in ["Ja", "ja bitte", "Okay, mach das", "genau"] { #expect(Attention.consent(s) == true, "\(s)") }
+        for s in ["Nein", "ja nein lieber nicht", "abbrechen", "mach das nicht"] { #expect(Attention.consent(s) == false, "\(s)") }
+        #expect(Attention.consent("Wie wird das Wetter") == nil)
+        #expect(Attention.isEcho("wird es sonnig bei zwölf Grad", of: "Morgen wird es sonnig bei zwölf Grad."))
+        #expect(!Attention.isEcho("mach lieber das Licht an", of: "Morgen wird es sonnig bei zwölf Grad."))
+        #expect(Attention.looksLikeCommand("mach das heller") && !Attention.looksLikeCommand("ich war gestern beim Arzt"))
     }
 }

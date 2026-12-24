@@ -12,13 +12,15 @@ public struct ServerConfig: Codable, Sendable, Hashable, Identifiable {
     public var url: String?
     /// Name of a keychain entry holding request headers as JSON. Secrets never live in this file.
     public var headersSecret: String?
+    /// Name of a keychain entry with extra environment variables as JSON.
+    public var envSecret: String?
     public var enabled: Bool?
     /// Optional role that unlocks a fast built-in tool: "music" (NotchMusic) or "video" (Popover).
     public var role: String?
     public init(id: String, title: String? = nil, command: String? = nil, args: [String]? = nil, env: [String: String]? = nil,
-                url: String? = nil, headersSecret: String? = nil, enabled: Bool? = nil, role: String? = nil) {
+                url: String? = nil, headersSecret: String? = nil, envSecret: String? = nil, enabled: Bool? = nil, role: String? = nil) {
         self.id = id; self.title = title; self.command = command; self.args = args; self.env = env
-        self.url = url; self.headersSecret = headersSecret; self.enabled = enabled; self.role = role
+        self.url = url; self.headersSecret = headersSecret; self.envSecret = envSecret; self.enabled = enabled; self.role = role
     }
     public var isEnabled: Bool { enabled ?? true }
     public var name: String { title ?? id }
@@ -46,6 +48,8 @@ public struct SettingsFile: Codable, Sendable, Equatable {
     public var wakeEnabled = true
     public var continuous = false
     public var speakReplies = false
+    /// Unique id of the input device. Empty means automatic.
+    public var microphone: String = ""
     public var showWhenIdle = true
     public var planCache = true
     public var journal = false
@@ -61,7 +65,7 @@ public struct SettingsFile: Codable, Sendable, Equatable {
         language = get(.language, d.language); model = get(.model, d.model); servers = get(.servers, d.servers)
         homeAssistantURL = get(.homeAssistantURL, d.homeAssistantURL); searchURL = get(.searchURL, d.searchURL)
         wakeWords = get(.wakeWords, d.wakeWords); wakeEnabled = get(.wakeEnabled, d.wakeEnabled)
-        continuous = get(.continuous, d.continuous); speakReplies = get(.speakReplies, d.speakReplies)
+        continuous = get(.continuous, d.continuous); speakReplies = get(.speakReplies, d.speakReplies); microphone = get(.microphone, d.microphone)
         showWhenIdle = get(.showWhenIdle, d.showWhenIdle); planCache = get(.planCache, d.planCache)
         journal = get(.journal, d.journal); monthlyLimitUSD = get(.monthlyLimitUSD, d.monthlyLimitUSD)
         instructions = get(.instructions, d.instructions); apiKeyCommand = get(.apiKeyCommand, d.apiKeyCommand)

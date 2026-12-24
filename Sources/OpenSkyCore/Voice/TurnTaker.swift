@@ -46,7 +46,7 @@ public struct TurnTaker: Sendable {
     public var wake: WakeWord
     private var settled: [String] = [], floating = ""
     private var named = false, ignoreBefore = 0.0, spokenUntil = 0.0, opened = 0.0
-    private var lastText = "", anticipated = "", asked = ""
+    private var lastText = "", anticipated = "", asked = -1.0
 
     public init(wake: WakeWord) { self.wake = wake }
 
@@ -58,7 +58,7 @@ public struct TurnTaker: Sendable {
     }
     private mutating func clear(_ at: Double) {
         settled = []; floating = ""; named = false; ignoreBefore = max(ignoreBefore, at)
-        lastText = ""; anticipated = ""; asked = ""; opened = at
+        lastText = ""; anticipated = ""; asked = -1; opened = at
     }
     public var text: String { (settled + [floating]).filter { !$0.isEmpty }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -95,9 +95,11 @@ public struct TurnTaker: Sendable {
             return []
         }
         var acts: [Act] = []
-        if silence >= 0.16, !floating.isEmpty, asked != t { asked = t; acts.append(.finalize) }
-        if silence >= 0.2, anticipated != t, Self.complete(t) || silence >= 0.6 { anticipated = t; acts.append(.anticipate(t, named: named)) }
-        let wait = Self.patience(t, named: named) + (floating.isEmpty ? 0 : 0.2)
+        // The recogniser works in chunks. Until its results reach the end of what was said, words may still be missing.
+        let covered = spokenUntil >= now - silence - 0.1, settledText = floating.isEmpty && covered
+        if silence >= 0.16, !settledText, now - asked >= 0.2 { asked = now; acts.append(.finalize) }
+        if silence >= 0.2, anticipated != t, covered || silence >= 0.6, Self.complete(t) || silence >= 0.6 { anticipated = t; acts.append(.anticipate(t, named: named)) }
+        let wait = Self.patience(t, named: named) + (covered ? (floating.isEmpty ? 0 : 0.2) : 0.6)
         if silence >= wait {
             let n = named
             clear(max(now - silence + 0.05, spokenUntil))
@@ -130,7 +132,15 @@ public struct TurnTaker: Sendable {
     /// Said alone while something is running, these stop it at once, without asking a model.
     public static func isStop(_ s: String) -> Bool {
         let w = s.words.filter { !["bitte", "sofort", "please", "jetzt"].contains($0) }
-        return w.count <= 2 && !w.isEmpty && ["stopp", "stop", "halt", "abbrechen", "abbruch", "cancel", "aufhören", "warte", "wait", "stopp stopp", "stop stop", "halt stopp", "hör auf", "moment stopp", "nein stopp"].contains(w.joined(separator: " "))
+        return w.count <= 2 && !w.isEmpty && ["stopp", "stop", "halt", "abbrechen", "abbruch", "cancel", "aufhören", "warte", "wait", "stopp stopp", "stop stop", "halt stopp", "stock", "stob", "stopf", "hör auf", "moment stopp", "nein stopp"].contains(w.joined(separator: " "))
+    }
+}
+
+extension TurnTaker {
+    /// A goodbye ends the conversation locally.
+    public static func isFarewell(_ s: String) -> Bool {
+        let w = s.words.filter { !["pixel", "opensky", "okay", "ok", "gut", "alles", "klar", "super", "dir", "erstmal", "so"].contains($0) }.joined(separator: " ").replacingOccurrences(of: "das war s", with: "das wars")
+        return ["danke", "vielen dank", "danke das wars", "danke das war", "das wars", "das war alles", "danke das war alles", "nein danke", "tschüss", "danke tschüss", "bis später", "thanks", "thank you", "thats all", "that s all", "thanks that s all", "no thanks", "bye", "goodbye"].contains(w)
     }
 }
 

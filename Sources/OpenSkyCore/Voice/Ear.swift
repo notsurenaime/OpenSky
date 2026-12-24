@@ -20,6 +20,10 @@ public final class Ear: @unchecked Sendable {
     private var format: AVAudioFormat?
     private var loudness = Loudness()
     private var position = 0.0
+    private var held: [AVAudioPCMBuffer] = [], holding = false
+    /// While nobody talks to OpenSky, silence is not analysed at all. That keeps idle use near zero.
+    public var dozing: Bool { get { lock.withLock { _dozing } } set { lock.withLock { _dozing = newValue } } }
+    private var _dozing = false
     private let lock = NSLock()
 
     public init(language: Language, hints: [String], fast: Bool = true, _ out: @escaping @Sendable (Event) -> Void) {
@@ -62,6 +66,19 @@ public final class Ear: @unchecked Sendable {
             vDSP_rmsqv(x, 1, &rms, vDSP_Length(buffer.frameLength))
             loudness.add(db: 20 * log10(Double(rms) + 1e-7), seconds: seconds)
         }
+        if dozing, loudness.silence > 1.5 {
+            if !holding { holding = true; finalize() }
+            held.append(buffer)
+            // Keep the last half second, so the first syllable is never cut off.
+            while held.reduce(0, { $0 + Double($1.frameLength) }) / buffer.format.sampleRate > 0.5 { held.removeFirst() }
+            return
+        }
+        if holding { holding = false; for b in held { convert(b, conv, format, feed) }; held = [] }
+        convert(buffer, conv, format, feed)
+        out(.loudness(level: loudness.level, silence: loudness.silence, position: position))
+    }
+    private func convert(_ buffer: AVAudioPCMBuffer, _ conv: AVAudioConverter, _ format: AVAudioFormat, _ feed: AsyncStream<AnalyzerInput>.Continuation) {
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
         position += seconds
         let room = AVAudioFrameCount(seconds * format.sampleRate) + 64
         guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: room) else { return }
@@ -71,9 +88,9 @@ public final class Ear: @unchecked Sendable {
             used = true; status.pointee = .haveData; return buffer
         }
         if error == nil, pcm.frameLength > 0 { feed.yield(AnalyzerInput(buffer: pcm)) }
-        out(.loudness(level: loudness.level, silence: loudness.silence, position: position))
     }
-    public func finalize() { if let a = analyzer { Task { try? await a.finalize(through: nil) } } }
+    /// Asks for the final wording of everything heard up to now.
+    public func finalize() { if let a = analyzer { let t = CMTime(seconds: position, preferredTimescale: 48_000); Task { try? await a.finalize(through: t) } } }
     public func stop() {
         reader?.cancel(); reader = nil
         let (a, f) = lock.withLock { () -> (SpeechAnalyzer?, AsyncStream<AnalyzerInput>.Continuation?) in let r = (analyzer, feed); analyzer = nil; feed = nil; return r }
@@ -84,11 +101,32 @@ public final class Ear: @unchecked Sendable {
 
 /// Is something meant for the assistant? Runs on the device, before any overheard word may leave the Mac.
 public enum Attention {
-    static let rules = """
+    static var rules: String { L("""
     Ein Mac-Assistent hört in einem Raum mit. Entscheide, ob die neue Äußerung an ihn gerichtet ist. ja: Anweisung zu Licht, Musik, Video, Apps, Timer oder Suche, eine Wissensfrage, eine Antwort auf seine letzte Frage, eine Korrektur oder Ergänzung zum letzten Auftrag, Dank oder Verabschiedung. nein: Gespräch mit Menschen, Anrede einer Person, Erzählung, Zitat, Fernsehton, Selbstgespräch, unvollständiges Fragment. Antworte nur mit ja oder nein.
-    """
+    """, """
+    A Mac assistant is listening in a room. Decide whether the new utterance is addressed to it. yes: a command about lights, music, video, apps, timers or search, a knowledge question, an answer to its last question, a correction or addition to the last task, thanks or goodbye. no: talk between people, addressing a person, a story, a quote, TV sound, talking to oneself, an incomplete fragment. Answer only yes or no.
+    """) }
+    /// `nil` means the local model is not available on this Mac.
     public static func addressed(_ speech: String, context: String) async -> Bool? {
-        return await OnDevice.shared.judge(rules, "Letzter Austausch: \(context.isEmpty ? "keiner" : context.clipped(400))\nNeue Äußerung: \(speech.clipped(400))")
+        await OnDevice.shared.judge(rules, L("Letzter Austausch: ", "Last exchange: ") + (context.isEmpty ? L("keiner", "none") : context.clipped(400)) + "\n" + L("Neue Äußerung: ", "New utterance: ") + speech.clipped(400))
     }
-    public static func prepare() { Task { await OnDevice.shared.prepare(rules) } }
+    public static func prepare() { let r = rules; Task { await OnDevice.shared.prepare(r) } }
+    /// Strict fallback without the local model: only sentences that open like a command.
+    public static func looksLikeCommand(_ s: String) -> Bool {
+        guard let f = s.words.first, s.words.count <= 14 else { return false }
+        return TurnTaker.openers.contains(f) || ["pause", "stopp", "stop", "weiter", "lauter", "leiser", "danke", "und", "nein", "heller", "dunkler", "louder", "quieter", "thanks"].contains(f) && s.words.count <= 6
+    }
+    /// A plain yes or no to a pending confirmation.
+    public static func consent(_ s: String) -> Bool? {
+        let w = Set(s.words)
+        if !w.isDisjoint(with: ["nein", "nicht", "stopp", "stop", "abbrechen", "no", "cancel", "dont", "lieber", "warte", "halt", "nee", "ne"]) { return false }
+        if w.count <= 5, !w.isDisjoint(with: ["ja", "jo", "jap", "klar", "okay", "ok", "genau", "mach", "bestätigen", "bestätige", "senden", "passt", "gerne", "yes", "yeah", "sure", "confirm"]) { return true }
+        return nil
+    }
+    /// The Mac hears its own voice. Such echoes are dropped.
+    public static func isEcho(_ heard: String, of spoken: String) -> Bool {
+        let h = heard.words, s = Set(spoken.words)
+        guard h.count >= 2, !s.isEmpty else { return h.count == 1 && s.contains(h[0]) }
+        return Double(h.count { s.contains($0) }) / Double(h.count) >= 0.6
+    }
 }

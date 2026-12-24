@@ -186,6 +186,7 @@ final class StdioTransport: MCPTransport {
         env["OPENROUTER_API_KEY"] = nil
         env["PATH"] = Self.searchPath.joined(separator: ":")
         env.merge(c.env ?? [:]) { $1 }
+        if let n = c.envSecret, let d = Secrets.read(n)?.data(using: .utf8), let more = try? JSONDecoder().decode([String: String].self, from: d) { env.merge(more) { $1 } }
         process.environment = env
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         process.standardInput = input
