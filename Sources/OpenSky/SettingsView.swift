@@ -10,10 +10,20 @@ import SwiftUI
 enum Permissions {
     static var microphone: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
     static var control: Bool { AXIsProcessTrusted() }
-    /// After an update without a fixed signature, macOS still shows the old entry as allowed although it no longer counts.
-    /// Removing OpenSky's own stale entry first makes the system ask again.
+    /// The old entry of an earlier signature was removed. From now on only the switch in System Settings is missing.
+    static var waitingForSwitch: Bool { !control && UserDefaults.standard.string(forKey: "controlAsked") == signature }
+    /// What macOS ties the permission to. It only changes when OpenSky is signed differently.
+    private static let signature: String = {
+        var code: SecStaticCode?, rule: SecRequirement?, text: CFString?
+        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopyDesignatedRequirement(code, [], &rule) == errSecSuccess, let rule, SecRequirementCopyString(rule, [], &text) == errSecSuccess else { return "unknown" }
+        return text as String? ?? "unknown"
+    }()
+    /// macOS keeps showing the entry of an earlier signature as allowed although it no longer counts. Removing OpenSky's own
+    /// entry makes the system ask again. That happens once per signature, later clicks only open the list.
     static func askControl() {
         guard !control else { return }
+        if waitingForSwitch { open("Accessibility"); return }
         Task { @MainActor in
             if let id = Bundle.main.bundleIdentifier {
                 await Task.detached {
@@ -22,6 +32,7 @@ enum Permissions {
                     if (try? p.run()) != nil { p.waitUntilExit() }
                 }.value
             }
+            UserDefaults.standard.set(signature, forKey: "controlAsked")
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
     }
@@ -117,8 +128,8 @@ private struct SetupPage: View {
                 }
             }
             Section(L("Empfohlen", "Recommended")) {
-                StatusRow(title: L("Apps bedienen", "Control apps"), detail: L("Mit „Bedienungshilfen“ kann OpenSky Tasten und Felder in Apps benutzen. Senden, Löschen und Kaufen fragt es immer nach.", "With Accessibility, OpenSky can use buttons and fields in apps. It always asks before sending, deleting or buying."), light: Permissions.control ? .good : .off) {
-                    if !Permissions.control { Button(L("Erlauben", "Allow")) { Permissions.askControl() } }
+                StatusRow(title: L("Apps bedienen", "Control apps"), detail: Permissions.waitingForSwitch ? L("Fast fertig: Schalte OpenSky in der Liste „Gerätesteuerung und Datenzugriff“ ein. Neue Einträge stehen dort immer auf „aus“.", "Almost done: switch OpenSky on in the Accessibility list. New entries always start switched off.") : L("Mit „Bedienungshilfen“ kann OpenSky Tasten und Felder in Apps benutzen. Senden, Löschen und Kaufen fragt es immer nach.", "With Accessibility, OpenSky can use buttons and fields in apps. It always asks before sending, deleting or buying."), light: Permissions.control ? .good : .off) {
+                    if !Permissions.control { Button(Permissions.waitingForSwitch ? L("Liste öffnen", "Open list") : L("Erlauben", "Allow")) { Permissions.askControl() } }
                 }
                 if Permissions.control { ControlCheckRow() }
                 StatusRow(title: "Home Assistant", detail: home == .ready ? L("Direkt verbunden", "Connected directly") : L("Licht, Steckdosen und Szenen ohne Umweg steuern", "Control lights, switches and scenes directly"), light: home == .ready ? .good : .off) {
