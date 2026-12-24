@@ -42,7 +42,7 @@ public struct SettingsFile: Codable, Sendable, Equatable {
     public var servers: [ServerConfig] = []
     public var homeAssistantURL: String = ""
     public var searchURL: String = ""
-    public var wakeWord: String = "Hey Sky"
+    public var wakeWords: [String] = ["OpenSky"]
     public var wakeEnabled = true
     public var continuous = false
     public var speakReplies = false
@@ -60,7 +60,7 @@ public struct SettingsFile: Codable, Sendable, Equatable {
         func get<T: Decodable>(_ k: CodingKeys, _ fallback: T) -> T { (try? c.decodeIfPresent(T.self, forKey: k)) ?? fallback }
         language = get(.language, d.language); model = get(.model, d.model); servers = get(.servers, d.servers)
         homeAssistantURL = get(.homeAssistantURL, d.homeAssistantURL); searchURL = get(.searchURL, d.searchURL)
-        wakeWord = get(.wakeWord, d.wakeWord); wakeEnabled = get(.wakeEnabled, d.wakeEnabled)
+        wakeWords = get(.wakeWords, d.wakeWords); wakeEnabled = get(.wakeEnabled, d.wakeEnabled)
         continuous = get(.continuous, d.continuous); speakReplies = get(.speakReplies, d.speakReplies)
         showWhenIdle = get(.showWhenIdle, d.showWhenIdle); planCache = get(.planCache, d.planCache)
         journal = get(.journal, d.journal); monthlyLimitUSD = get(.monthlyLimitUSD, d.monthlyLimitUSD)
