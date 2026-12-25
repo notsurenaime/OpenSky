@@ -21,9 +21,14 @@ public struct MusicTool: Tool {
 
     func call(_ tool: String, _ args: JSON = [:], timeout: Double = 25, read: Bool = false) async throws -> JSON {
         let r = try await c.call(role: "music", tool, args, timeout: timeout, read: read)
-        if r.isError { throw SkyError(r.text.clipped(220)) }
+        if r.isError {
+            // The player answers "Google-Anfrage fehlgeschlagen" when its sign-in has expired. That says nothing about what to do.
+            if r.text.localizedCaseInsensitiveContains("google") { Trace.event("music_account"); throw SkyError(Self.signIn, .auth) }
+            throw SkyError(r.text.clipped(220))
+        }
         return r.json
     }
+    static var signIn: String { L("NotchMusic kommt nicht an dein Google-Konto. Melde dich in „Google verbinden“ neu an.", "NotchMusic cannot reach your Google account. Sign in again with “Google verbinden”.") }
     public func run(_ a: JSON, _ x: ToolContext) async throws -> ToolOutput {
         let q = a["query"].string, v = a["value"].int
         func need(_ s: String?) throws -> JSON {
@@ -63,11 +68,21 @@ public struct MusicTool: Tool {
     private func play(_ kind: String, _ q: String?) async throws -> ToolOutput {
         func need() throws -> JSON { guard let q, !q.isEmpty else { throw SkyError("query is required", .invalid) }; return .string(q.clipped(400)) }
         let before = try? await call("status", read: true)
+        var hint = ""
         switch kind {
         case "song": _ = try await call("play_search", ["query": try need()], timeout: 40)
         case "mood": _ = try await call("play_mood", ["mood": try need()], timeout: 40)
         case "station": _ = try await call("play_station", ["query": try need()], timeout: 40)
-        case "mix": _ = try await call("play_mix", timeout: 40)
+        case "mix":
+            do { _ = try await call("play_mix", timeout: 40) }
+            catch let e as SkyError where [.auth, .message].contains(e.kind) {
+                // "Mach Musik an" should play something. What was heard on this Mac needs no account.
+                do { _ = try await call("resume_last", timeout: 40) }
+                catch let f as SkyError where [.auth, .message].contains(f.kind) {
+                    do { _ = try await call("play_history", timeout: 40) } catch is SkyError { throw e }
+                }
+                if e.kind == .auth { hint = L("Google-Anmeldung abgelaufen, das ist zuletzt Gehörtes", "Google sign-in expired, this is what you heard last") }
+            }
         case "similar": _ = try await call("start_radio", timeout: 40)
         case "last": _ = try await call("resume_last", timeout: 40)
         case "artist", "album":
@@ -88,7 +103,9 @@ public struct MusicTool: Tool {
             _ = try await call("play_playlist", ["playlist_id": .string(id)], timeout: 40)
         default: throw SkyError("Unknown kind", .invalid)
         }
-        return try await started(changedFrom: kind == "similar" ? nil : before?["current"].string)
+        var out = try await started(changedFrom: kind == "similar" ? nil : before?["current"].string)
+        if !hint.isEmpty { out.summary += " · " + hint; out.text += " (" + hint + ")" }
+        return out
     }
     static func rows(_ r: JSON) -> [JSON] { r.array ?? r.object?.values.compactMap(\.array).max { $0.count < $1.count } ?? [] }
     static func firstID(_ r: JSON, _ keys: [String]) -> String? {
