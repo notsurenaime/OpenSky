@@ -97,7 +97,8 @@ public struct SystemTool: Tool {
             if !d.isEmpty { s.append("paired: " + d.map { $0.name + ($0.connected ? " (connected)" : "") }.joined(separator: ", ")) }
             return ToolOutput(s.joined(separator: ", "))
         case "open":
-            guard let p = a["page"].string, let id = Self.pages[p] else { throw SkyError("page is required", .invalid) }
+            // Without a page the start of System Settings opens.
+            guard let id = a["page"].string.map({ Self.pages[$0] }) ?? "" else { throw SkyError("unknown page", .invalid) }
             guard await mac.open(id) else { throw SkyError(L("Die Systemeinstellungen ließen sich nicht öffnen.", "System Settings could not be opened.")) }
             return .done(L("Systemeinstellungen", "System Settings"))
         default: throw SkyError("Unknown action", .invalid)

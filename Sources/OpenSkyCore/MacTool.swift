@@ -128,9 +128,9 @@ public struct MacTool: Tool {
             await MainActor.run { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }
             return .done(L("Kopiert", "Copied"))
         case "read_clipboard":
-            let (t, hidden) = await MainActor.run { (NSPasteboard.general.string(forType: .string), NSPasteboard.general.types?.contains { $0.rawValue.contains("ConcealedType") } ?? false) }
+            let (t, picture, hidden) = await MainActor.run { (NSPasteboard.general.string(forType: .string), NSPasteboard.general.canReadObject(forClasses: [NSImage.self]), NSPasteboard.general.types?.contains { $0.rawValue.contains("ConcealedType") } ?? false) }
             if hidden { throw SkyError(L("Die Zwischenablage ist als vertraulich markiert.", "The clipboard is marked confidential."), .declined) }
-            return ToolOutput(t.map { $0.clipped(6000) } ?? "The clipboard has no text.")
+            return ToolOutput(t.map { $0.clipped(6000) } ?? (picture ? "The clipboard holds a picture. Look at it with picture see of=clipboard." : "The clipboard has no text."))
         case "info": return ToolOutput(Self.info())
         case "window": return try await MainActor.run { try Self.arrange(a["place"].string ?? "full", x.app) }
         default: throw SkyError("Unknown action", .invalid)

@@ -73,7 +73,7 @@ public actor Assistant {
     - Actions confirm themselves. Do not add text next to them. Set more=true only if a later step needs the result.
     - Correct yourself from context: "nein, die andere", "etwas heller", "nochmal" refer to the previous turns.
     - If exactly one reasonable meaning exists, take it. Ask one short question only when a wrong guess would matter and the context does not settle it. Name the options.
-    - Prefer the dedicated tool over the screen: lights and devices → home, music → music, video and TV → video, websites → mac open_url, switches and pages of this Mac → settings, current facts → web_search. Use screen for the app in front, for anything visible, and when nothing else fits. For other services use find_tools, but never to look at, click or set up this Mac.
+    - Prefer the dedicated tool over the screen: lights and devices → home, music → music, video and TV → video, websites → mac open_url, switches and pages of this Mac → settings, current facts → web_search. Use screen to read and operate the app in front, and when nothing else fits. Use picture to see: photos, charts, videos, designs, anything where the look matters or text alone does not answer. You do have eyes, so never say that you cannot see pictures or take screenshots. For other services use find_tools, but never to look at, click or set up this Mac.
     - "Pause", "weiter", "lauter" without a target mean the player listed as playing under NOW. If nothing is playing, "lauter" and "leiser" mean the Mac volume.
     - LIGHTS under NOW is live. Answer questions about lights from it without a call.
     - Never claim an effect that no result confirms. Never repeat an action that already succeeded.
@@ -125,6 +125,8 @@ public actor Assistant {
     }
     private func freshen() {
         if Date().timeIntervalSince(lastTurn) > 900 { history = [] }
+        // "Und was steht links daneben?" still needs the picture. Later it would only slow every request down.
+        if let i = history.lastIndex(where: { $0.image != nil }), history[i...].count(where: { $0.role == .user }) >= 2 || Date().timeIntervalSince(lastTurn) > 180 { fade(keeping: 0) }
         // Trim rarely and in one go, so the cached prefix survives as long as possible.
         if history.count > 60 || history.reduce(0, { $0 + $1.text.count }) > 60_000 {
             let starts = history.indices.filter { history[$0].role == .user }
@@ -178,11 +180,16 @@ public actor Assistant {
             return finish(Reply(.silent))
         } catch {
             let e = error as? SkyError ?? SkyError(L("Das hat nicht geklappt.", "That did not work."))
-            if mine == epoch { seal(e.text) }
+            // A picture the provider refused must not break the next request as well.
+            if mine == epoch { seal(e.text); fade(keeping: 0) }
             return finish(Reply(.failed, e.text))
         }
     }
     private static var interrupted: String { L("Vom Nutzer unterbrochen. Der Zustand kann sich geändert haben.", "Interrupted by the person. State may have changed.") }
+    /// Only the newest pictures stay in the conversation.
+    private func fade(keeping n: Int) {
+        for i in history.indices.filter({ history[$0].image != nil }).dropLast(n) { history[i].image = nil; history[i].text += "\n(The picture is gone. Look again if you need it.)" }
+    }
     /// Every tool call needs an answer in the history, and every turn an ending.
     private func seal(_ note: String) {
         lastTurn = Date()
@@ -289,7 +296,8 @@ public actor Assistant {
                         if only { unfinished = true }
                         let note = circles.note(c, out)
                         if note == .unchanged { history.append(Message(.tool, "The window is unchanged since the last state above. act already returns the new state, so look is not needed after it.", callID: c.id)); continue }
-                        history.append(Message(.tool, out.text + (note == .circling ? Circles.hint : "") + (only ? "\nThis only opened it. If the request wants more, go on now. If not, say so in a few words." : ""), callID: c.id))
+                        history.append(Message(.tool, out.text + (note == .circling ? Circles.hint : "") + (only ? "\nThis only opened it. If the request wants more, go on now. If not, say so in a few words." : ""), callID: c.id, image: out.image))
+                        if out.image != nil { fade(keeping: 1) }
                         if c.name == "screen", out.text.count > 700 { views.append(c.id) }
                         sources += out.sources
                     } else { history.append(Message(.tool, "error: " + (o.2?.text ?? "failed"), callID: c.id)) }
@@ -379,7 +387,7 @@ public actor Assistant {
         views = Array(views.suffix(2))
     }
     static func readOnly(_ c: ToolCall) -> Bool {
-        ["web_search", "read_page", "find_tools"].contains(c.name) || ["look", "status", "list", "act", "menus"].contains(c.args["action"].string ?? "")
+        ["web_search", "read_page", "find_tools"].contains(c.name) || ["look", "see", "status", "list", "act", "menus"].contains(c.args["action"].string ?? "")
     }
 
     private func execute(_ calls: [ToolCall], _ byName: [String: any Tool], _ context: ToolContext, _ hooks: Hooks) async -> ([(ToolCall, ToolOutput?, SkyError?)], SkyError?) {
@@ -405,13 +413,18 @@ public actor Assistant {
                         if Task.isCancelled { out.append((i, c, nil, SkyError(L("Abgebrochen", "Cancelled"), .declined))); continue }
                         let clock = Stopwatch()
                         hooks.onTool(t.name)
+                        // Names of steps and tools, never what was typed or read.
+                        var note: [String: JSON] = ["tool": .string(t.name), "action": args["action"]]
+                        if let s = args["steps"].array { note["steps"] = .array(s.map { $0["do"] }) }
+                        if t.name == "use_tool" { note["id"] = args["id"] }
+                        if t.name == "picture" { note["of"] = args["of"] }
                         do {
                             let r = try await t.run(args, context)
-                            Trace.event("tool", ["tool": .string(t.name), "action": args["action"], "ms": .int(clock.ms), "ok": true])
+                            Trace.event("tool", note.merging(["ms": .int(clock.ms), "ok": true]) { $1 })
                             out.append((i, c, r, nil))
                         } catch {
                             let e = error as? SkyError ?? (error is CancellationError ? SkyError(L("Abgebrochen", "Cancelled"), .declined) : SkyError(L("\(t.name) ist fehlgeschlagen.", "\(t.name) failed.")))
-                            Trace.event("tool", ["tool": .string(t.name), "action": args["action"], "ms": .int(clock.ms), "ok": false, "kind": .string("\(e.kind)")])
+                            Trace.event("tool", note.merging(["ms": .int(clock.ms), "ok": false, "kind": .string(error is CancellationError || Task.isCancelled ? "cancelled" : "\(e.kind)")]) { $1 })
                             out.append((i, c, nil, e))
                         }
                     }
@@ -429,7 +442,7 @@ public actor Assistant {
     }
 
     /// Results that contain text written by others.
-    static func brings(_ c: ToolCall) -> Bool { ["web_search", "read_page", "screen", "use_tool", "video", "calendar"].contains(c.name) || c.args["action"].string == "read_clipboard" }
+    static func brings(_ c: ToolCall) -> Bool { ["web_search", "read_page", "screen", "use_tool", "video", "calendar", "picture"].contains(c.name) || c.args["action"].string == "read_clipboard" }
     /// Text from outside may try to smuggle private data out through an address, or to plant a lasting note.
     private func leak(_ name: String, _ a: JSON, _ request: String) -> String? {
         guard tainted else { return nil }

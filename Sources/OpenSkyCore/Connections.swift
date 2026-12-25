@@ -163,6 +163,6 @@ public struct UseTool: Tool {
         if let t = await c.tool(id) { try Schema.check(args, t.schema) }
         let r = try await c.call(id: id, args)
         if r.isError { throw SkyError(r.text.clipped(300)) }
-        return ToolOutput(r.text.clipped(6000), summary: id.split(separator: "/").last.map(String.init) ?? id)
+        return ToolOutput(r.text.clipped(6000), summary: id.split(separator: "/").last.map(String.init) ?? id, image: Settings.current.pictures ? r.image : nil)
     }
 }

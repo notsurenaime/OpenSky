@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import AppKit
 import Foundation
 import OpenSkyCore
 
@@ -35,6 +36,17 @@ enum Sim {
     """
     static let live = "LIGHTS Deckenlampe 80%, Stehlampe 40%, Tischlampe off, Nachttischlampe off, Küchenlicht on · MUSIC playing: Get Lucky – Daft Punk, volume 30% · VIDEO idle, volume 50%"
 
+    /// A picture whose content appears nowhere in words, so only real sight answers correctly.
+    static func testCard() -> String? {
+        let c = CGContext(data: nil, width: 1200, height: 700, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: 1200, height: 700))
+        c.setFillColor(CGColor(red: 0.85, green: 0.1, blue: 0.1, alpha: 1)); c.fillEllipse(in: CGRect(x: 100, y: 200, width: 300, height: 300))
+        c.setFillColor(CGColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)); c.fill(CGRect(x: 700, y: 200, width: 300, height: 300))
+        let t = NSAttributedString(string: "Rechnung 4817", attributes: [.font: NSFont.systemFont(ofSize: 40), .foregroundColor: NSColor.black])
+        c.textPosition = CGPoint(x: 430, y: 60); CTLineDraw(CTLineCreateWithAttributedString(t), c)
+        return c.makeImage().flatMap(Picture.link)
+    }
+
     static func tools(_ log: CallLog) -> [any Tool] {
         let c = Connections(cache: nil), search = WebSearch(endpoint: { "https://example.org" })
         func ok(_ t: any Tool, _ f: @escaping @Sendable (JSON) throws -> ToolOutput) -> any Tool { Simulated(real: t, log: log, answer: f) }
@@ -55,6 +67,9 @@ enum Sim {
                 case "show": .done("Gezeigt")
                 default: a["last"].bool == true ? .done("Erledigt") : ToolOutput("Done. New state:\nAPP Safari · WINDOW Einstellungen\nPAGE\n1 link \"Profil\"\n2 switch \"Dunkler Modus\" on\n3 button \"Speichern\"")
                 }
+            },
+            ok(PictureTool()) { a in
+                a["action"].string == "take" ? .done("Screenshot gespeichert") : ToolOutput("Here is \(a["of"].string ?? "the front window"). Answer from what you see.", image: testCard())
             },
             ok(search) { _ in ToolOutput("[1] Wetter Berlin — wetter.de\nMorgen 4 bis 7 Grad, am Nachmittag leichter Regen.\nhttps://www.wetter.de/berlin", sources: [Source(title: "Wetter Berlin", url: "https://www.wetter.de/berlin")]) },
             ok(ReadPage(search)) { _ in ToolOutput("Morgen 4 bis 7 Grad.") },
@@ -132,6 +147,12 @@ let evaluation: [Case] = [
     Case("Schalte hier den dunklen Modus ein", app: "Safari") { c, _ in one(c, "screen", ["action": "act"]) },
     Case("Wo kann ich das speichern?", app: "Safari") { c, _ in one(c, "screen", ["action": "show"]) && !one(c, "screen", ["action": "act"]) },
     Case("Was steht auf dieser Seite?", app: "Safari") { c, _ in one(c, "screen", ["action": "look"]) },
+    Case("Was siehst du auf dem Bild?", app: "Vorschau") { c, r in one(c, "picture", ["action": "see"]) && r.text.lowercased().contains("rot") && r.text.lowercased().contains("blau") },
+    Case("Schau mal auf meinen Bildschirm, welche Farbe hat die Form links?", "und welche Nummer steht da unten?", app: "Vorschau") { _, r in r.text.contains("4817") || r.text.contains("4.817") },
+    Case("Ich hab ein Bild kopiert, was ist da drauf?") { c, r in one(c, "picture", ["action": "see", "of": "clipboard"]) && r.text.lowercased().contains("rot") },
+    Case("Was zeigt das neueste Bild in meinem Downloads-Ordner?") { c, _ in one(c, "picture", ["action": "see"]) && says(c, "picture", "path", "Downloads") },
+    Case("Mach einen Screenshot") { c, _ in one(c, "picture", ["action": "take"]) && c.count == 1 },
+    Case("Mach ein Bildschirmfoto von diesem Fenster", app: "Safari") { c, _ in one(c, "picture", ["action": "take", "of": "window"]) },
     Case("Wann habe ich zuletzt getankt?") { c, r in one(c, "find_tools") && one(c, "use_tool") && r.text.contains("41") },
     Case("Bildschirm etwas dunkler") { c, _ in one(c, "settings", ["action": "brightness"]) },
     Case("Mach mein Bluetooth an") { c, _ in one(c, "settings", ["action": "set", "item": "bluetooth", "on": true]) },

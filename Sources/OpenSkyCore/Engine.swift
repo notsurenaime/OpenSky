@@ -51,7 +51,7 @@ public final class Engine: Sendable {
         let p = Players(c)
         players = p
         model = ChatClient(key: { key.get() })
-        let tools: [any Tool] = [HomeTool(h), MusicTool(c), VideoTool(c), MacTool(apps), SystemTool(), screen, search, ReadPage(search),
+        let tools: [any Tool] = [HomeTool(h), MusicTool(c), VideoTool(c), MacTool(apps), SystemTool(), screen, PictureTool(), search, ReadPage(search),
                                  TimerTool(timers), CalendarTool(), NotesTool(n), FindTools(c), UseTool(c)] + extra
         assistant = Assistant(model: override ?? model, tools: tools, plans: plans, meter: meter) {
             var stable: [String] = [], live: [String] = []

@@ -18,6 +18,7 @@ import SwiftUI
         signal(SIGTERM, SIG_IGN)
         terminator = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         terminator?.setEventHandler { NSApp.terminate(nil) }; terminator?.resume()
+        Trace.event("start", ["version": .string(OpenSky.version), "control": .bool(Permissions.control), "screen": .bool(Permissions.picture), "microphone": .bool(Permissions.microphone == .authorized)])
         buildMenu()
         capsule.onMenu = { [weak self] e, v in guard let self else { return }; NSMenu.popUpContextMenu(self.menu(), with: e, for: v) }
         capsule.refresh()

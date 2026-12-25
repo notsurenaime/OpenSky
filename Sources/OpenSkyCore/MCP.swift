@@ -16,7 +16,9 @@ public struct MCPTool: Sendable, Codable, Hashable {
 public struct MCPResult: Sendable, Equatable {
     public var text: String
     public var isError: Bool
-    public init(text: String, isError: Bool) { self.text = text; self.isError = isError }
+    /// data: URL of the first picture in the answer.
+    public var image: String?
+    public init(text: String, isError: Bool, image: String? = nil) { self.text = text; self.isError = isError; self.image = image }
     public var json: JSON { (try? JSON.parse(text)) ?? .string(text) }
 }
 
@@ -107,7 +109,9 @@ public actor MCPClient {
         let r = try await ask("tools/call", ["name": .string(tool), "arguments": args.isNull ? [:] : args], timeout: timeout)
         var text = (r["content"].array ?? []).compactMap { $0["type"].string == "text" ? $0["text"].string : nil }.joined(separator: "\n")
         if text.isEmpty, !r["structuredContent"].isNull { text = r["structuredContent"].text }
-        return MCPResult(text: text, isError: r["isError"].bool ?? false)
+        let image = (r["content"].array ?? []).first { $0["type"].string == "image" }?["data"].string.flatMap(Picture.link(base64:))
+        if text.isEmpty, image != nil { text = "The service returned this picture." }
+        return MCPResult(text: text, isError: r["isError"].bool ?? false, image: image)
     }
 
     public func disconnect() {

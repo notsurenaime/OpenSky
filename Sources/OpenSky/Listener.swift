@@ -193,7 +193,11 @@ final class Listener: @unchecked Sendable {
                 // "Stopp" from the sofa behind must not end anything. Checked only where it matters.
                 if taker.mode != .listening, TurnTaker.isStop(s), stranger() { continue }
             case .anticipate(_, named: false): if stranger() { continue }
-            case .commit(_, named: false): if stranger() { Trace.event("other_voice"); continue }
+            case .commit(_, named: false): if stranger() {
+                // Only the distance, so that a wrongly rejected sentence can be told from a real stranger later.
+                if let caller, let d = ear?.voice(from: taker.span.from, to: taker.span.to)?.distance(to: caller) { Trace.event("other_voice", ["quieter_db": .int(Int(d.quieter)), "semitones": .int(Int(d.apart))]) }
+                continue
+            }
             default: break
             }
             DispatchQueue.main.async { self.onAct(a) }

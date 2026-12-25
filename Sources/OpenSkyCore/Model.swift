@@ -15,7 +15,7 @@ public struct Message: Sendable, Hashable {
     public var text: String
     public var calls: [ToolCall] = []
     public var callID: String?
-    /// data: URL of an image the user agreed to share.
+    /// data: URL of a picture.
     public var image: String?
     public init(_ role: Role, _ text: String, calls: [ToolCall] = [], callID: String? = nil, image: String? = nil) {
         self.role = role; self.text = text; self.calls = calls; self.callID = callID; self.image = image
@@ -157,6 +157,9 @@ public final class ChatClient: ChatModel {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else {
                     if [429, 500, 502, 503, 504, 529].contains(status), attempt < 2 { throw Retry() }
+                    if status != 401, status != 402, status != 403, status < 429, messages.contains(where: { $0.image != nil }) {
+                        throw SkyError(L("Das eingestellte Sprachmodell kann keine Bilder ansehen. Wähle in den Einstellungen eins, das es kann.", "The chosen language model cannot look at pictures. Pick one that can in Settings."), .auth)
+                    }
                     throw Self.failure(status)
                 }
                 var first = 0

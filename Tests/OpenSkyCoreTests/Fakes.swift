@@ -116,6 +116,9 @@ actor FakeDesktop: Desktop {
     func watch(_ f: @escaping @Sendable (Int, inout UISnapshot) -> Void) { onLook = f }
     func perform(_ s: ScreenTool.Step, on n: UINode?) -> Bool { log.append(s); react(s, &shot); return true }
     func rename(_ s: String) { app = FrontApp(name: s, pid: 7) }
+    var photo: String?
+    func show(_ s: String?) { photo = s }
+    func picture(_ a: FrontApp) -> String? { photo }
     func edit(_ f: @Sendable (inout UISnapshot) -> Void) { f(&shot) }
 }
 

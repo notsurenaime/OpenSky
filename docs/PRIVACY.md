@@ -8,7 +8,9 @@
 | Your request as text | The language model you configured. |
 | Device names, states, notes, front app name | Sent with a request, because planning needs them. |
 | Visible labels of the front window | Only when a request needs app control. Password fields are never read. |
-| Picture of the front window | Only for apps that do not describe their controls, and only if macOS allows it. Text is read on this Mac, then the picture is dropped. The text is treated like visible labels. |
+| Picture of the front window, to find controls | Only for apps that do not describe their controls, and only if macOS allows it. Text is read on this Mac, then the picture is dropped. The text is treated like visible labels. |
+| Pictures you ask about (window, screen, clipboard, file) | The language model you configured, and only when a request needs them. Password managers and OpenSky's own windows are left out. A picture stays in memory for the next follow-ups, at most three minutes after the last turn. Switch it off under Settings → General. |
+| Screenshots you ask for | The screenshot folder of this Mac and the clipboard. Not sent. |
 | Search terms | Your SearXNG instance. |
 | Keys and tokens | Login keychain. |
 | Event log (`~/Library/Logs/OpenSky/events.jsonl`) | On this Mac. Timings and error types, no content. |

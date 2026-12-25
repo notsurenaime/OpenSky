@@ -13,6 +13,7 @@ Say “OpenSky, make the living room cosy and play some soft jazz”. It starts 
 | **Home** | Talks to Home Assistant directly over its WebSocket. Lights, switches, scenes, covers, climate, vacuums. Devices report back before OpenSky says “done”. |
 | **Music and video** | Any MCP player can take the role “Music” or “Video”. |
 | **Web** | Searches through your own SearXNG instance, reads pages and names its sources. |
+| **Pictures** | “What do you see?”, “what is in this picture?”: looks at the front window, the screen, a copied picture or a file. “Take a screenshot” saves it where macOS puts them and copies it. |
 | **Apps** | Presses buttons and fills in fields through macOS Accessibility, with its own pointer, and checks at the control itself that it worked. If a click needs the mouse, it is put back right away. Say “show numbers”, then “click 7”, for anything hard to name. Long jobs run on until the goal shows on screen: it uses the menu bar, waits for pages, and takes another way when a step fails. |
 | **Mac** | Bluetooth, Wi-Fi, dark mode, Night Shift, brightness and paired headphones directly, any page of System Settings, apps, windows, volume, clipboard, timers, calendar, reminders, notes. |
 | **Everything else** | Every MCP server you connect. OpenSky searches their tools only when it needs one, so a hundred extra tools cost nothing. |

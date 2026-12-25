@@ -15,11 +15,14 @@ public protocol Desktop: Sendable {
     func sight(_ app: FrontApp) async -> [UINode]
     /// Whether `sight` is allowed.
     func sees() async -> Bool
+    /// The window itself as a data: URL.
+    func picture(_ app: FrontApp) async -> String?
 }
 public extension Desktop {
     func menus(_ app: FrontApp) async throws -> [MenuCommand] { [] }
     func sight(_ app: FrontApp) async -> [UINode] { [] }
     func sees() async -> Bool { true }
+    func picture(_ app: FrontApp) async -> String? { nil }
 }
 
 public struct MacDesktop: Desktop {
@@ -34,6 +37,10 @@ public struct MacDesktop: Desktop {
     public func menus(_ app: FrontApp) async throws -> [MenuCommand] { try await reader.menus(pid: app.pid) }
     public func sees() async -> Bool { Sight.allowed }
     public func sight(_ app: FrontApp) async -> [UINode] { await Sight.read(pid: app.pid) }
+    public func picture(_ app: FrontApp) async -> String? {
+        guard Settings.current.pictures, !PictureTool.keepsSecrets(app.name) else { return nil }
+        return await Sight.window(pid: app.pid, limit: CGFloat(Picture.limit)).flatMap { Picture.link($0.0) }
+    }
     public func perform(_ step: ScreenTool.Step, on node: UINode?) async -> Bool {
         let app = await front()
         func click(_ n: UINode) async -> Bool { await reader.reaches(n.center, pid: app.pid) && Input.click(n.center) }
@@ -91,7 +98,7 @@ public struct ScreenTool: Tool {
     public init(_ d: any Desktop = MacDesktop()) { desktop = d }
 
     public let name = "screen"
-    public let summary = "See and operate the frontmost app. look first, then act with the ids it returned. act returns the new window state. Batch steps only while they stay in one view, e.g. fill several fields. write replaces a field's text; submit presses Return. For questions like \"where is …\" or \"wo kann ich …\" look, then show the control: it moves the pointer there without using it. That is the answer, no text needed. Further steps: menu runs a command of the menu bar by its path (\"File > New\"), often the surest way; action menus lists them all. double opens a file or list entry, context opens the right-click menu, scroll without id moves the main area, wait pauses until a text appears or some seconds pass. visual=true on look also reads text from the picture of the window, for apps whose controls are missing. Set last only when these steps complete the whole request."
+    public let summary = "See and operate the frontmost app. look first, then act with the ids it returned. act returns the new window state. Batch steps only while they stay in one view, e.g. fill several fields. write replaces a field's text; submit presses Return. For questions like \"where is …\" or \"wo kann ich …\" look, then show the control: it moves the pointer there without using it. That is the answer, no text needed. Further steps: menu runs a command of the menu bar by its path (\"File > New\"), often the surest way; action menus lists them all. double opens a file or list entry, context opens the right-click menu, scroll without id moves the main area, wait pauses until a text appears or some seconds pass. visual=true on look also shows you the picture of the window and reads its text, for apps whose controls are missing. Set last only when these steps complete the whole request."
     public var parameters: JSON {
         Schema.object([
             "action": Schema.choice(["look", "act", "show", "menus"]),
@@ -154,7 +161,7 @@ public struct ScreenTool: Tool {
             await memory.keep(app, s, x.handsOn())
             // Without this hint the planner presses keys blindly.
             let sees = await desktop.sees(), blind = !sees && s.nodes.count(where: \.interactive) < 6
-            return ToolOutput(s.render() + (blind ? "\n(This app does not describe its controls, and OpenSky may not read the picture of the window. Use only the menu step or shortcuts you are sure of. Otherwise stop and say that screen recording for OpenSky has to be allowed in the settings of OpenSky under Start.)" : ""))
+            return ToolOutput(s.render() + (blind ? "\n(This app does not describe its controls, and OpenSky may not read the picture of the window. Use only the menu step or shortcuts you are sure of. Otherwise stop and say that screen recording for OpenSky has to be allowed in the settings of OpenSky under Start.)" : ""), image: visual ? await desktop.picture(app) : nil)
         }
         if a["action"].string == "menus" {
             return ToolOutput(MenuCommand.render(try await desktop.menus(app), app.name))
@@ -224,9 +231,15 @@ public struct ScreenTool: Tool {
                 return ToolOutput("Step \(i + 1) not done, \(front.name) came to the front. Bring \(app.name) back with mac open_app, then look again.").without()
             }
             if case .wait(let text, let seconds) = step {
-                for n in 0..<(seconds * 4) {
-                    try await Task.sleep(for: .milliseconds(250))
-                    if !text.isEmpty, n % 2 == 1, let s = try? await desktop.snapshot(app), s.window.folded.contains(text.folded) || s.nodes.contains(where: { $0.label.folded.contains(text.folded) || $0.value.folded.contains(text.folded) }) { break }
+                // A text that never comes must not cost the whole time: once the window has settled, the planner decides again.
+                let end = ContinuousClock.now + .seconds(seconds)
+                var same = 0, last = 0
+                while ContinuousClock.now < end {
+                    try await Task.sleep(for: .milliseconds(text.isEmpty ? 250 : 400))
+                    guard !text.isEmpty, let s = try? await desktop.snapshot(app) else { continue }
+                    if s.window.folded.contains(text.folded) || s.nodes.contains(where: { $0.label.folded.contains(text.folded) || $0.value.folded.contains(text.folded) }) { break }
+                    same = s.signature == last ? same + 1 : 0; last = s.signature
+                    if same >= Self.settled { break }
                 }
                 acted.append((step, nil))
                 continue
@@ -259,7 +272,10 @@ public struct ScreenTool: Tool {
         // Wait for the interface to react instead of sleeping a fixed time.
         guard let (step, node) = acted.last else { throw SkyError("steps are required", .invalid) }
         var after = before, last = 0, effect = Effect.missing("")
+        // Heavy pages take long to read and films never hold still, so time decides and not only the number of looks.
+        let clock = Stopwatch()
         for i in 0..<12 {
+            if i > 1, clock.ms > (effect.counts ? 1200 : 2500) { break }
             try await Task.sleep(for: .milliseconds(i < 4 ? 60 : 130))
             let now = await desktop.front()
             if now.pid != app.pid {
@@ -310,6 +326,8 @@ public struct ScreenTool: Tool {
         let box = all.dropFirst().reduce(first.frame) { $0.union($1.frame) }, p = CGPoint(x: box.minX + box.width * 0.62, y: box.midY)
         return all.min { hypot($0.center.x - p.x, $0.center.y - p.y) < hypot($1.center.x - p.x, $1.center.y - p.y) }?.id
     }
+    /// Looks without any change after which waiting for a text ends early.
+    static let settled = 8
     /// 0 means that the window is not known.
     private func same(_ a: Int, _ b: Int) -> Bool { a == 0 || b == 0 || a == b }
 }

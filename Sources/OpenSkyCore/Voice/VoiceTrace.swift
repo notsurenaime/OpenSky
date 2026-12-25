@@ -10,10 +10,12 @@ public struct Voice: Sendable, Equatable {
     public var pitch: Double
     public init(level: Double, pitch: Double) { self.level = level; self.pitch = pitch }
 
+    /// dB quieter and semitones apart.
+    public func distance(to caller: Voice) -> (quieter: Double, apart: Double) { (caller.level - level, abs(12 * log2(pitch / caller.pitch))) }
     /// Is this clearly someone else than the person who said the name? Only strong evidence counts: a wrong yes costs a repeated
     /// sentence, so a slightly different tone of voice must pass.
     public func isOther(than caller: Voice) -> Bool {
-        let quieter = caller.level - level, apart = abs(12 * log2(pitch / caller.pitch))
+        let (quieter, apart) = distance(to: caller)
         return quieter > 14 || apart > 8 || (quieter > 6 && apart > 4)
     }
 }

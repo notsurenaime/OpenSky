@@ -134,7 +134,7 @@ private struct SetupPage: View {
                     if !Permissions.control { Button(Permissions.waitingForSwitch ? L("Liste öffnen", "Open list") : L("Erlauben", "Allow")) { Permissions.askControl() } }
                 }
                 if Permissions.control { ControlCheckRow() }
-                StatusRow(title: L("Bildschirm lesen", "Read the screen"), detail: L("Nur für Apps, die ihre Knöpfe nicht beschreiben, etwa Spiele. Das Bild wird auf diesem Mac gelesen und sofort verworfen.", "Only for apps that do not describe their buttons, such as games. The picture is read on this Mac and dropped at once."), light: Permissions.picture ? .good : .off) {
+                StatusRow(title: L("Bildschirm sehen", "See the screen"), detail: L("Für Screenshots und Fragen wie „Was siehst du?“. Nur wenn ein Auftrag es braucht, geht ein Bild an dein Sprachmodell. Nach dem Erlauben OpenSky neu starten.", "For screenshots and questions like “What do you see?”. A picture goes to your language model only when a request needs it. Restart OpenSky after allowing it."), light: Permissions.picture ? .good : .off) {
                     if !Permissions.picture { Button(L("Erlauben", "Allow")) { Permissions.askPicture() } }
                 }
                 StatusRow(title: "Home Assistant", detail: home == .ready ? L("Direkt verbunden", "Connected directly") : L("Licht, Steckdosen und Szenen ohne Umweg steuern", "Control lights, switches and scenes directly"), light: home == .ready ? .good : .off) {
@@ -384,8 +384,9 @@ private struct AboutPage: View {
     var body: some View {
         Form {
             Section(L("Was diesen Mac verlässt", "What leaves this Mac")) {
-                Text(L("Ton und Mikrofonaufnahmen nie. Dein Auftrag geht als Text an das Sprachmodell, dazu Gerätenamen und, wenn du Apps bedienen lässt, die sichtbaren Beschriftungen. OpenRouter leitet nur an Anbieter weiter, die laut ihren Angaben nichts speichern und nicht damit trainieren. Passwortfelder liest OpenSky nicht.",
-                       "Audio never does. Your request goes to the language model as text, with device names and, when you let it control apps, the visible labels. OpenRouter only routes to providers that state they do not store it or train on it. OpenSky does not read password fields.")).fixedSize(horizontal: false, vertical: true)
+                Text(L("Ton und Mikrofonaufnahmen nie. Dein Auftrag geht als Text an das Sprachmodell, dazu Gerätenamen und, wenn du Apps bedienen lässt, die sichtbaren Beschriftungen. Fragst du nach etwas, das man sehen muss, geht das Bild mit. OpenRouter leitet nur an Anbieter weiter, die laut ihren Angaben nichts speichern und nicht damit trainieren. Passwortfelder liest OpenSky nicht.",
+                       "Audio never does. Your request goes to the language model as text, with device names and, when you let it control apps, the visible labels. If you ask about something that has to be seen, the picture goes along. OpenRouter only routes to providers that state they do not store it or train on it. OpenSky does not read password fields.")).fixedSize(horizontal: false, vertical: true)
+                Toggle(L("Bilder und Bildschirm ansehen", "Look at pictures and the screen"), isOn: $file.pictures)
                 Toggle(L("Gesprächsprotokoll auf diesem Mac führen", "Keep a conversation log on this Mac"), isOn: $file.journal)
                 Button(L("Protokollordner zeigen", "Show log folder")) { Paths.ensure(Paths.logs); NSWorkspace.shared.open(Paths.logs) }
             }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import AppKit
 import Foundation
 import OpenSkyCore
 
@@ -33,6 +34,15 @@ case "connections":
     for h in await e.connections.health() { print(h.title, h.state, "\(h.tools) tools", h.role ?? "") }
     print("Home Assistant:", await e.home.state)
     await e.stop()
+case "sight":
+    // Takes both pictures and only prints their sizes. Nothing is kept or sent.
+    _ = NSApplication.shared
+    let c = MacCamera(), app = await MacDesktop().front(), clock = ContinuousClock()
+    print("allowed:", await c.allowed())
+    for whole in [false, true] {
+        let t = clock.now, i = whole ? await c.screen(app, limit: 1800, hideSecrets: true) : await c.window(app, limit: 1800), link = i.flatMap(Picture.link)
+        print(whole ? "screen" : "window", i.map { "\($0.width)x\($0.height)" } ?? "–", "\((link?.count ?? 0) / 1024) KB", clock.now - t)
+    }
 case "voices":
     // voices <dir> <fast|exact> <wake,wake> <phrase>…
     let a = Array(arguments.dropFirst())
