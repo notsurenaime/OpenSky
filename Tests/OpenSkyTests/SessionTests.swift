@@ -42,6 +42,15 @@ private let use = Completion(calls: [ToolCall(id: "a", name: "probe", arguments:
         s.submit("schick das", overheard: false); #expect(await wait { s.phase == .confirm })
         s.toggle(); #expect(s.phase == .idle); try? await Task.sleep(for: .milliseconds(200)); #expect(got?.kind != .done)
     }
+    @Test func aTestStartsMarksAndEnds() async {
+        defer { Settings.update { $0.testUntil = 0 } }
+        let s = session([use], .milliseconds(200))
+        s.test(.start); #expect(Trace.testing && s.phase == .done && s.open)
+        // A mark in the middle of a request does not stop it.
+        s.submit("mach an", overheard: false); s.test(.wrong("zu langsam")); #expect(s.phase == .thinking)
+        #expect(await wait { s.phase == .done && s.text == "fertig" })
+        s.test(.stop); #expect(!Trace.testing)
+    }
     @Test func theButtonApproves() async {
         let s = session([use], asks: true); s.submit("schick das", overheard: false)
         #expect(await wait { s.phase == .confirm }); s.answerConsent(true); #expect(await wait { s.phase == .done && s.text == "fertig" })

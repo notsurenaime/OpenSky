@@ -69,6 +69,7 @@ public struct MusicTool: Tool {
         func need() throws -> JSON { guard let q, !q.isEmpty else { throw SkyError("query is required", .invalid) }; return .string(q.clipped(400)) }
         let before = try? await call("status", read: true)
         var hint = ""
+        let clock = Stopwatch()
         switch kind {
         case "song": _ = try await call("play_search", ["query": try need()], timeout: 40)
         case "mood": _ = try await call("play_mood", ["mood": try need()], timeout: 40)
@@ -103,7 +104,12 @@ public struct MusicTool: Tool {
             _ = try await call("play_playlist", ["playlist_id": .string(id)], timeout: 40)
         default: throw SkyError("Unknown kind", .invalid)
         }
-        var out = try await started(changedFrom: kind == "similar" ? nil : before?["current"].string)
+        let asked = clock.ms
+        // Where the time goes, and whether the same title came again.
+        func note(_ ok: Bool, _ same: Bool) { Trace.event("music_start", ["kind": .string(kind), "service_ms": .int(asked), "player_ms": .int(clock.ms - asked), "ok": .bool(ok), "same_title": .bool(same)]) }
+        var out: ToolOutput
+        do { out = try await started(changedFrom: kind == "similar" ? nil : before?["current"].string) } catch { note(false, false); throw error }
+        note(true, before.map(Self.track) == out.summary)
         if !hint.isEmpty { out.summary += " · " + hint; out.text += " (" + hint + ")" }
         return out
     }

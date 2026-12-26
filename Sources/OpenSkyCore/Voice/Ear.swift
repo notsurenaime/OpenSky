@@ -21,6 +21,8 @@ public final class Ear: @unchecked Sendable {
     private var loudness = Loudness(), trace = VoiceTrace()
     /// Speech below this level belongs to the background and does not keep a sentence open. Use it on the queue that calls `push`.
     public var background: Double? { didSet { loudness.background = background } }
+    /// dB of the room without speech.
+    public var floor: Double { loudness.floor }
     public func voice(from: Double, to: Double) -> Voice? { trace.voice(from: from, to: to) }
     private var position = 0.0
     private var held: [AVAudioPCMBuffer] = [], holding = false

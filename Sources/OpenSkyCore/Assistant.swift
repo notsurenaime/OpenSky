@@ -261,6 +261,8 @@ public actor Assistant {
                 await meter?.add(completion.usage)
                 count(completion.usage)
             }
+            Trace.event("model", ["step": .int(step), "ms": .int(completion.totalMs), "first_ms": .int(completion.firstTokenMs), "prompt": .int(completion.usage.prompt), "cached": .int(completion.usage.cached),
+                                  "out": .int(completion.usage.completion), "calls": .array(completion.calls.map { .string($0.name) }), "prepared": .bool(step == 0 && ready != nil), "picture": .bool(history.contains { $0.image != nil })])
             try current(mine)
             if completion.calls.contains(where: { $0.name == "stay_silent" }) {
                 // Nothing happened yet: forget the words. Otherwise keep the record of what was done.
@@ -421,10 +423,12 @@ public actor Assistant {
                         do {
                             let r = try await t.run(args, context)
                             Trace.event("tool", note.merging(["ms": .int(clock.ms), "ok": true]) { $1 })
+                            Trace.dialog("tool", ["tool": .string(t.name), "args": .string(args.text.clipped(400)), "result": .string((r.summary.isEmpty ? r.text : r.summary).clipped(200))])
                             out.append((i, c, r, nil))
                         } catch {
                             let e = error as? SkyError ?? (error is CancellationError ? SkyError(L("Abgebrochen", "Cancelled"), .declined) : SkyError(L("\(t.name) ist fehlgeschlagen.", "\(t.name) failed.")))
                             Trace.event("tool", note.merging(["ms": .int(clock.ms), "ok": false, "kind": .string(error is CancellationError || Task.isCancelled ? "cancelled" : "\(e.kind)")]) { $1 })
+                            Trace.dialog("tool", ["tool": .string(t.name), "args": .string(args.text.clipped(400)), "error": .string(e.text.clipped(300))])
                             out.append((i, c, nil, e))
                         }
                     }

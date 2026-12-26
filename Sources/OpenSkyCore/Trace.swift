@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import Foundation
+import Synchronization
 
-/// Two local files. `events.jsonl` holds timings without any content. `dialog.jsonl` holds words and exists only if switched on.
+/// Two local files. `events.jsonl` holds timings and measurements without any content. `dialog.jsonl` holds words and exists only
+/// if the conversation log is on or a test runs, which ends by itself.
 public enum Trace {
     private static let queue = DispatchQueue(label: "opensky.trace", qos: .utility)
     private static let secret = try! NSRegularExpression(pattern: #"(?i)\b(?:passw[oö]rt\w*|kennwort|password|passphrase|pin|tan|einmalcode|verification code|api[ _-]?(?:key|schlüssel)|access[ _-]?token|bearer|client[ _-]?secret|cvv|kreditkarten\w*)\b|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[\w-]{8,}|\beyJ[\w-]+\.[\w-]+|\b(?:\d[ -]?){13,19}\b|://[^\s/]+@"#)
 
+    private static let state = Mutex<(run: Int, prefix: String)>((0, ""))
+    /// Counts requests, so that everything belonging to one can be found again.
+    public static func nextRun() { state.withLock { $0.run += 1 } }
+    /// Command line tools write to files of their own. Pretended requests must not mix with real ones.
+    public static func separate(_ prefix: String) { state.withLock { $0.prefix = prefix } }
+    /// While this is true, words are written down as well.
+    public static var testing: Bool { Settings.current.testUntil > Date().timeIntervalSince1970 }
+
     public static func event(_ name: String, _ fields: [String: JSON] = [:]) { write("events", name, fields, 2_000_000) }
     public static func dialog(_ name: String, _ fields: [String: JSON]) {
-        guard Settings.current.journal else { return }
+        guard Settings.current.journal || testing else { return }
         write("dialog", name, fields.mapValues(clean), 4_000_000)
     }
     static func clean(_ v: JSON) -> JSON {
@@ -20,10 +30,11 @@ public enum Trace {
         }
     }
     private static func write(_ file: String, _ name: String, _ fields: [String: JSON], _ limit: Int) {
-        let now = Date()
+        let now = Date(), (run, prefix) = state.withLock { $0 }, file = prefix + file
         queue.async {
             var f = fields
             f["event"] = .string(name)
+            if run > 0 { f["run"] = .int(run) }
             f["time"] = .string(now.ISO8601Format(.iso8601(timeZone: .current, includingFractionalSeconds: true)))
             let url = Paths.logs.appendingPathComponent(file + ".jsonl"), fm = FileManager.default
             Paths.ensure(Paths.logs)

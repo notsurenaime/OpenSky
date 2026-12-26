@@ -44,6 +44,8 @@ import OpenSkyCore
     /// Sentences in a row that were meant for somebody else. A busy room ends the conversation.
     @ObservationIgnored private var chatter = 0
     @ObservationIgnored private var openUntil = Date.distantPast
+    @ObservationIgnored private var openedAt = Date.distantPast
+    @ObservationIgnored private var startedAt = Date.distantPast
     static var answerTime = 14.0
     @ObservationIgnored private var front: Task<FrontApp, Never>?
     @ObservationIgnored private var bell: NSSound?
@@ -139,7 +141,7 @@ import OpenSkyCore
         Task { [engine] in await engine.assistant.dropGuess() }
     }
     func cancel() {
-        Trace.event("cancelled", ["phase": .string("\(phase)")])
+        Trace.event("cancelled", ["phase": .string("\(phase)"), "after_ms": .int(running == nil ? 0 : Int(Date().timeIntervalSince(startedAt) * 1000))])
         abandon(); board.hide()
         // A stop right after a command often means it was the wrong one.
         Task { [engine] in await engine.assistant.corrected() }
@@ -199,10 +201,15 @@ import OpenSkyCore
     }
     private var waited: Int? { spokenAt.map { Int(Date().timeIntervalSince($0) * 1000) } }
     private func commit(_ s: String, named: Bool) {
-        spokenAt = listener.lastVoice
+        // Right after a restart of the microphone nothing has been measured yet.
+        spokenAt = Date().timeIntervalSince(listener.lastVoice) < 60 ? listener.lastVoice : nil
         Trace.dialog("heard", ["text": .string(s), "named": .bool(named), "phase": .string("\(phase)"), "open": .bool(open)])
+        var f: [String: JSON] = ["named": .bool(named), "words": .int(s.words.count), "phase": .string("\(phase)"), "open": .bool(open), "expecting": .bool(expecting)]
+        if open { f["window_ms"] = .int(Int(Date().timeIntervalSince(openedAt) * 1000)) }
+        Trace.event("heard", f)
         if timerRinging != nil { let idle = phase == .idle; silenceTimer(); if TurnTaker.isStop(s) || (idle && !named) { return } }
         if let d = TurnTaker.dismissal(s), named || open || speaking || phase == .thinking || phase == .confirm || phase == .listening { dismiss(d); return }
+        if let t = TurnTaker.test(s, running: Trace.testing), named || open || phase == .listening || phase == .thinking { test(t); return }
         if !Settings.current.wakeEnabled, named, TurnTaker.wantsListening(s) {
             Settings.update { $0.wakeEnabled = true }; hold(); show(.done, L("Ich höre wieder zu.", "I am listening again."), 1.6, sleep: true); return
         }
@@ -239,10 +246,34 @@ import OpenSkyCore
             gate = nil
             Task {
                 let mine = await prepared.value
+                Trace.event("attention", ["mine": .bool(mine), "strict": .bool(strict), "asked": .bool(asked)])
                 Trace.dialog("attention", ["text": .string(s), "mine": .bool(mine)])
                 if !mine { self.ignored() } else if self.phase != .thinking, self.phase != .listening { self.submit(s, overheard: true) }
             }
         }
+    }
+
+    static let testTime = 3600.0
+    /// Starts or ends a test, or marks what just happened as wrong.
+    func test(_ t: TurnTaker.Test) {
+        var say = L("Fehler gemerkt", "Mistake noted"), time = 1.4
+        switch t {
+        case .start:
+            Settings.update { $0.testUntil = Date().timeIntervalSince1970 + Self.testTime }
+            Trace.event("test", ["on": true])
+            say = L("Testmodus läuft eine Stunde. Ich schreibe mit, was ich verstehe. Sag „Fehler“, wenn etwas nicht stimmt.", "Test mode runs for an hour. I write down what I understand. Say “mistake” when something is wrong."); time = 6
+        case .stop:
+            Trace.event("test", ["on": false]); Settings.update { $0.testUntil = 0 }
+            say = L("Testmodus beendet", "Test mode ended")
+        case .wrong(let what):
+            Trace.event("marked", ["phase": .string("\(phase)")]); Trace.dialog("marked", ["note": .string(what), "to": .string(last)])
+            // A wrong command must not be remembered as a shortcut.
+            Task { [engine] in await engine.assistant.corrected() }
+        }
+        Task { [engine] in await engine.assistant.dropGuess() }
+        // Work that is still running goes on.
+        guard running == nil, phase != .confirm, phase != .typing else { return }
+        speaker.stop(); hold(); heard = ""; sources = []; show(.done, say, time); follow()
     }
 
     /// Talk between people never prolongs the conversation, and three such sentences end it.
@@ -255,7 +286,7 @@ import OpenSkyCore
     // MARK: Running a request
 
     func submit(_ s: String, overheard: Bool) {
-        run += 1; let id = run; next = nil
+        run += 1; let id = run; next = nil; startedAt = Date(); Trace.nextRun()
         running?.cancel(); answerConsent(false); speaker.begin(); hold()
         heard = s; text = ""; sources = []; phase = .thinking
         listener.mode(.busy); firstText = nil
@@ -345,6 +376,7 @@ import OpenSkyCore
 
     private func ask(_ id: Int, _ q: String) async -> Bool {
         guard id == run else { return false }
+        let shown = Date()
         hold(); text = q; phase = .confirm
         listener.mode(.open, fresh: true)
         if Settings.current.speakReplies { speaker.begin(); speaker.grow(q, final: true) }
@@ -353,6 +385,7 @@ import OpenSkyCore
             let w = DispatchWorkItem { [weak self] in self?.answerConsent(false) }
             restTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + 40, execute: w)
         }
+        Trace.event("confirm", ["yes": .bool(yes), "ms": .int(Int(Date().timeIntervalSince(shown) * 1000)), "replaced": .bool(id != run)])
         if id == run { hold(); text = ""; phase = .thinking; listener.mode(.busy) }
         return yes
     }
@@ -368,7 +401,7 @@ import OpenSkyCore
     }
     /// Keeps listening for a follow-up for a while.
     private func follow() {
-        open = true; listener.mode(.open); openTimer?.cancel()
+        open = true; openedAt = Date(); listener.mode(.open); openTimer?.cancel()
         let time = max(board.visible ? NumberBoard.time : 0, expecting ? Self.answerTime : Settings.current.continuous ? 90 : Self.followTime)
         openUntil = Date().addingTimeInterval(time); close(after: time)
     }
@@ -383,7 +416,7 @@ import OpenSkyCore
         openTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
     }
     private func settle(sleep: Bool = false) { hold(); phase = .idle; heard = ""; text = ""; if sleep || !open { self.sleep() } else { follow() } }
-    private func sleep() { open = false; expecting = false; if phase == .listening || phase == .thinking || phase == .confirm { return }; Settings.current.wakeEnabled ? listener.mode(.asleep) : listener.stop() }
+    private func sleep() { if open { Trace.event("window_closed", ["after_ms": .int(Int(Date().timeIntervalSince(openedAt) * 1000)), "chatter": .int(chatter)]) }; open = false; expecting = false; if phase == .listening || phase == .thinking || phase == .confirm { return }; Settings.current.wakeEnabled ? listener.mode(.asleep) : listener.stop() }
 
     // MARK: Timers
 

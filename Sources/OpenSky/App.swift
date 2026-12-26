@@ -89,6 +89,8 @@ import SwiftUI
         m.addItem(.separator())
         add(L("Auf Rufnamen hören", "Listen for the wake word"), #selector(toggleWake), on: Settings.current.wakeEnabled)
         add(L("Antworten vorlesen", "Speak replies"), #selector(toggleSpeech), on: Settings.current.speakReplies)
+        add(L("Testmodus", "Test mode"), #selector(toggleTest), on: Trace.testing, Trace.testing ? L("schreibt mit", "writing down") : "")
+        if Trace.testing { add(L("Fehler merken", "Note a mistake"), #selector(markMistake)) }
         add(L("Gespräch vergessen", "Forget conversation"), #selector(forget))
         m.addItem(.separator())
         add(L("Einstellungen …", "Settings …"), #selector(settings))
@@ -99,6 +101,8 @@ import SwiftUI
     @objc private func type() { session.beginTyping() }
     @objc private func toggleWake() { Settings.update { $0.wakeEnabled.toggle() }; session.listenForWake() }
     @objc private func toggleSpeech() { Settings.update { $0.speakReplies.toggle() } }
+    @objc private func toggleTest() { session.test(Trace.testing ? .stop : .start) }
+    @objc private func markMistake() { session.test(.wrong("")) }
     @objc private func forget() { session.forget() }
     @objc private func settings() { openSettings(.general) }
     @objc private func quit() { NSApp.terminate(nil) }

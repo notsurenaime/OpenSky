@@ -63,6 +63,8 @@ public struct SettingsFile: Codable, Sendable, Equatable {
     public var showWhenIdle = true
     public var planCache = true
     public var journal = false
+    /// A test the person started runs until then, in seconds since 1970.
+    public var testUntil = 0.0
     /// Pictures go to the language model when a request needs them.
     public var pictures = true
     public var monthlyLimitUSD: Double = 2
@@ -79,7 +81,7 @@ public struct SettingsFile: Codable, Sendable, Equatable {
         wakeWords = get(.wakeWords, d.wakeWords); wakeEnabled = get(.wakeEnabled, d.wakeEnabled)
         continuous = get(.continuous, d.continuous); speakReplies = get(.speakReplies, d.speakReplies); microphone = get(.microphone, d.microphone)
         showWhenIdle = get(.showWhenIdle, d.showWhenIdle); planCache = get(.planCache, d.planCache)
-        journal = get(.journal, d.journal); pictures = get(.pictures, d.pictures); monthlyLimitUSD = get(.monthlyLimitUSD, d.monthlyLimitUSD)
+        journal = get(.journal, d.journal); pictures = get(.pictures, d.pictures); testUntil = get(.testUntil, d.testUntil); monthlyLimitUSD = get(.monthlyLimitUSD, d.monthlyLimitUSD)
         instructions = get(.instructions, d.instructions); apiKeyCommand = get(.apiKeyCommand, d.apiKeyCommand)
     }
 }

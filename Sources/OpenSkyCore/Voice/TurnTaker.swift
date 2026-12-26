@@ -238,6 +238,21 @@ extension TurnTaker {
         let t = s.words.filter { !["bitte", "jetzt", "mal", "please", "sky", "opensky"].contains($0) }.joined(separator: " ")
         return t.range(of: "^(?:hör(?:e)? (?:mir |uns )?wieder (?:zu|mit)|wieder zuhören|(?:(?:mach|schalt|schalte|stell) )?(?:das |dein )?mikro(?:fon|phon)? (?:wieder )?(?:an|ein)|start listening(?: again)?|listen again)$", options: .regularExpression) != nil
     }
+    /// What a person says to test OpenSky.
+    public enum Test: Sendable, Equatable { case start, stop, wrong(String) }
+    /// "Fehler, falsches Lied" only means a mark while a test runs. Otherwise it is an ordinary sentence.
+    public static func test(_ s: String, running: Bool) -> Test? {
+        let w = s.words.filter { !["sky", "opensky", "bitte", "jetzt", "mal", "okay", "ok", "den", "the", "please"].contains($0) }, t = w.joined(separator: " ")
+        func has(_ p: String) -> Bool { t.range(of: "^(?:\(p))$", options: .regularExpression) != nil }
+        let mode = "(?:test ?modus|test ?mode)"
+        // Recognisers like to write "starrte".
+        if has("(?:sta\\w{1,5}|beginn|beginne|mach|schalt|schalte|aktivier|aktiviere|turn on) \(mode)(?: an| ein)?|\(mode) (?:an|ein|sta\\w{1,5}|on)|test starten") { return .start }
+        if has("(?:beende|stopp|stoppe|stop|mach|schalt|schalte|end|turn off) \(mode)(?: aus| ab)?|\(mode) (?:aus|beenden|stoppen|ende|off)|test beenden") { return .stop }
+        guard running else { return nil }
+        if has("das war (?:falsch|ein fehler|nicht richtig)|(?:markier|markiere|merk|merke|notier|notiere)(?: dir)?(?: das)?(?: als)?(?: einen)? fehler|that was (?:wrong|a mistake)") { return .wrong("") }
+        if let f = w.first, ["fehler", "mistake"].contains(f) { return .wrong(w.dropFirst().joined(separator: " ")) }
+        return nil
+    }
     /// A goodbye ends the conversation locally.
     public static func isFarewell(_ s: String) -> Bool {
         let w = s.words.filter { !["pixel", "opensky", "sky", "okay", "ok", "gut", "alles", "klar", "super", "dir", "erstmal", "so"].contains($0) }.joined(separator: " ").replacingOccurrences(of: "das war s", with: "das wars")
@@ -254,6 +269,8 @@ public struct Loudness: Sendable {
     public private(set) var level = 0.0
     /// Speech quieter than this comes from someone further away.
     public var background: Double?
+    /// dB of the room without speech.
+    public private(set) var floor = -75.0
     private var minima = [Double](repeating: -52, count: 6), lowest = 0.0, filled = 0.0, smooth: Double?
     public init() {}
     /// `db` is the RMS level of a block that lasts `seconds`.
@@ -263,7 +280,7 @@ public struct Loudness: Sendable {
         let k = min(1, seconds / 0.09), e = smooth.map { $0 + (d - $0) * k } ?? d
         smooth = e
         lowest = min(lowest, e); filled += seconds
-        let floor = max(-75, min(-20, min(lowest, minima.min() ?? 0)))
+        floor = max(-75, min(-20, min(lowest, minima.min() ?? 0)))
         if filled >= 0.5 { minima.removeFirst(); minima.append(lowest); lowest = 0; filled = 0 }
         let above = d - floor
         if above > 9, d > -58, d > background ?? -90 { silence = 0 } else { silence += seconds }

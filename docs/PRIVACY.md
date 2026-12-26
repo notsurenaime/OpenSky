@@ -13,7 +13,8 @@
 | Screenshots you ask for | The screenshot folder of this Mac and the clipboard. Not sent. |
 | Search terms | Your SearXNG instance. |
 | Keys and tokens | Login keychain. |
-| Event log (`~/Library/Logs/OpenSky/events.jsonl`) | On this Mac. Timings and error types, no content. |
+| Event log (`~/Library/Logs/OpenSky/events.jsonl`) | On this Mac. Timings, loudness, counts and error types, no words. |
+| Test mode | Only when you start it (“start test mode” or the menu). For one hour the conversation log runs as well, including sentences in the follow-up window that turn out not to be meant for OpenSky. Ends by itself. |
 | Conversation log | Off by default. On this Mac when you switch it on. |
 | Learned plans and notes (`~/Library/Application Support/OpenSky`) | On this Mac. Clear them in Settings. |
 

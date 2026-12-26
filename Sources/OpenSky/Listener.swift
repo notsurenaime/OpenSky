@@ -168,6 +168,11 @@ final class Listener: @unchecked Sendable {
         switch e {
         case .heard(let h):
             if simulated { Trace.dialog("raw", ["text": .string(h.text), "final": .bool(h.final), "start": .double(h.start), "end": .double(h.end), "mode": .string("\(taker.mode)"), "at": .double(position)]) }
+            // A name that was not understood leaves no trace otherwise. Only a first word that sounds like it is kept, and only during a test.
+            if h.final, taker.mode == .asleep, Trace.testing, let f = h.text.words.first(where: { !["hey", "hallo", "ok", "okay"].contains($0) }) {
+                let near = f.range(of: "^(?:s[kcg]|sch?k?[aeiy]|[ck]a?[iy]|open|off?en|oben)", options: .regularExpression) != nil && f.count <= 8
+                if near { Trace.event("name_missed"); Trace.dialog("name_missed", ["word": .string(f)]) }
+            }
             deliver(taker.hear(h.text, final: h.final, start: h.start, end: h.end))
         case .loudness(let level, let silence, let p):
             position = p
@@ -181,6 +186,17 @@ final class Listener: @unchecked Sendable {
         guard let caller, let v = ear?.voice(from: taker.span.from, to: taker.span.to) else { return false }
         return v.isOther(than: caller)
     }
+    /// How a sentence arrived: loudness, room noise and the distance to the voice that said the name. No words, no pitch.
+    private func measure(_ event: String, _ s: String, _ more: [String: JSON] = [:]) {
+        var f = more
+        f["words"] = .int(s.words.count); f["delay_ms"] = .int(Int((position - taker.span.to) * 1000))
+        if let ear { f["room_db"] = .int(Int(ear.floor)) }
+        if let v = ear?.voice(from: taker.span.from, to: taker.span.to) {
+            f["level_db"] = .int(Int(v.level))
+            if let caller { let d = v.distance(to: caller); f["quieter_db"] = .int(Int(d.quieter)); f["semitones"] = .int(Int(d.apart)) }
+        }
+        Trace.event(event, f)
+    }
     private func deliver(_ acts: [TurnTaker.Act]) {
         for a in acts {
             if a == .finalize { ear?.finalize(); continue }
@@ -193,13 +209,13 @@ final class Listener: @unchecked Sendable {
                 // "Stopp" from the sofa behind must not end anything. Checked only where it matters.
                 if taker.mode != .listening, TurnTaker.isStop(s), stranger() { continue }
             case .anticipate(_, named: false): if stranger() { continue }
-            case .commit(_, named: false): if stranger() {
-                // Only the distance, so that a wrongly rejected sentence can be told from a real stranger later.
-                if let caller, let d = ear?.voice(from: taker.span.from, to: taker.span.to)?.distance(to: caller) { Trace.event("other_voice", ["quieter_db": .int(Int(d.quieter)), "semitones": .int(Int(d.apart))]) }
+            case .commit(let s, named: false): if stranger() {
+                measure("other_voice", s)
                 continue
             }
             default: break
             }
+            if case .commit(let s, let named) = a { measure("voice", s, ["named": .bool(named)]) }
             DispatchQueue.main.async { self.onAct(a) }
         }
     }

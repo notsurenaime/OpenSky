@@ -3,10 +3,16 @@ import AppKit
 import Foundation
 import OpenSkyCore
 
-let cliKey = Secrets.modelKey()
 let arguments = Array(CommandLine.arguments.dropFirst())
+// Pretended requests must not end up between the real ones.
+Trace.separate("cli-")
+
+let cliKey = arguments.first == "report" ? nil : Secrets.modelKey()
 
 switch arguments.first {
+case "report":
+    // report [hours]   what the logs say about real use, 24 hours by default
+    print(Report.make(hours: arguments.dropFirst().first.flatMap(Double.init) ?? 24))
 case "eval":
     await evaluate(Int(arguments.dropFirst().first ?? "1") ?? 1, arguments.dropFirst(2).first)
 case "jobs":
@@ -57,5 +63,5 @@ case "hear":
     let v = try await listen(a[0], wake: wake, hints: wake, doze: arguments.contains("--doze") ? 3 : 0)
     print(v.raw.joined(separator: "\n")); print("woke \(v.woke) commit \(v.commit ?? "–") delay \(v.delay) ms guess lead \(v.guessLead) ms")
 default:
-    print("opensky-cli \(OpenSky.version)\n  ask \"…\" [\"…\"] [--yes]   talk to the real assistant\n  connections              show connection health\n  hear <file> [wake …]     run a recording through the voice pipeline\n  eval [rounds] [filter]   score the planner against simulated devices")
+    print("opensky-cli \(OpenSky.version)\n  ask \"…\" [\"…\"] [--yes]   talk to the real assistant\n  report [hours]           sum up the logs of real use\n  connections              show connection health\n  hear <file> [wake …]     run a recording through the voice pipeline\n  eval [rounds] [filter]   score the planner against simulated devices")
 }
