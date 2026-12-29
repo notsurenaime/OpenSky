@@ -193,7 +193,9 @@ final class Sockets: @unchecked Sendable { private var s: [FakeHome]; private le
     @Test func realProcessTransport() async throws {
         let script = "import sys,json\nfor l in sys.stdin:\n m=json.loads(l)\n if 'id' in m: print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'tools':[{'name':'t','inputSchema':{}}]} if m['method']=='tools/list' else {'content':[{'type':'text','text':'hi'}]}}),flush=True)"
         let c = MCPClient(ServerConfig(id: "py", command: "/usr/bin/python3", args: ["-c", script]))
-        #expect(try await c.call("t", [:]).text == "hi")
+        // Other tests end all children while this one runs.
+        let text = try await StdioTransport.$children.withValue(.init()) { try await c.call("t", [:]).text }
+        #expect(text == "hi")
         await c.disconnect()
         await #expect(throws: SkyError.self) { try await MCPClient(ServerConfig(id: "no", command: "/does/not/exist")).connect() }
     }

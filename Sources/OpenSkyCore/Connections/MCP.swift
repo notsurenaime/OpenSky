@@ -184,16 +184,19 @@ final class StdioTransport: MCPTransport {
     private let input = Pipe(), output = Pipe()
     private let writer = DispatchQueue(label: "opensky.mcp.write")
     private let done = Mutex(false)
-    private static let alive = Mutex<[ObjectIdentifier: Process]>([:])
+    /// The running children. The app has one list. A test can bring its own, so that others do not end its processes.
+    final class Children: Sendable { let alive = Mutex<[ObjectIdentifier: Process]>([:]) }
+    @TaskLocal static var children = Children()
+    private let family = StdioTransport.children
     /// Ends every child before the app quits. Nothing may outlive it.
     static func reap() async {
-        let all = alive.withLock { Array($0.values) }
+        let family = children, all = family.alive.withLock { Array($0.values) }
         for i in 0..<20 where all.contains(where: \.isRunning) {
             if i == 4 { for p in all where p.isRunning { p.terminate() } }
             if i == 14 { for p in all where p.isRunning { kill(p.processIdentifier, SIGKILL) } }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        alive.withLock { $0 = $0.filter { $0.value.isRunning } }
+        family.alive.withLock { $0 = $0.filter { $0.value.isRunning } }
     }
 
     init(_ c: ServerConfig) throws {
@@ -225,7 +228,7 @@ final class StdioTransport: MCPTransport {
         // A server that died must not take the app down with a broken pipe.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let key = ObjectIdentifier(process)
-        Self.alive.withLock { $0[key] = process }
+        family.alive.withLock { $0[key] = process }
         let handle = output.fileHandleForReading
         Thread.detachNewThread {
             var buffer = Data()
@@ -255,10 +258,10 @@ final class StdioTransport: MCPTransport {
     }
     func close() {
         guard done.withLock({ let was = $0; $0 = true; return !was }) else { return }
-        let p = process, h = input.fileHandleForWriting
+        let p = process, h = input.fileHandleForWriting, family = family
         writer.async { try? h.close() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if p.isRunning { p.terminate() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if p.isRunning { kill(p.processIdentifier, SIGKILL) }; Self.alive.withLock { $0[ObjectIdentifier(p)] = nil } } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if p.isRunning { kill(p.processIdentifier, SIGKILL) }; family.alive.withLock { $0[ObjectIdentifier(p)] = nil } } }
     }
 }
 
