@@ -125,6 +125,14 @@ private func hooks(_ asked: Box<[String]>, _ yes: Bool = false) -> Hooks { var h
         let s = try JSONDecoder().decode(SettingsFile.self, from: Data(#"{"model":{"baseURL":"http://localhost:11434/v1","model":"llama"}}"#.utf8))
         #expect(s.model.baseURL == "http://localhost:11434/v1" && s.model.model == "llama" && s.model.providers.isEmpty)
     }
+    /// A provider can stop serving a model. That must not stop OpenSky, and never loosen the privacy rule.
+    @Test func preferredProvidersArePreferredNotRequired() throws {
+        var c = ModelConfig(); c.providers = ["gone"]
+        let fixed = c
+        let p = try JSON.parse(ChatClient(config: { fixed }, key: { "k" }).request([Message(.user, "x")], tools: .null).httpBody!)["provider"]
+        #expect(p["order"][0].string == "gone" && p["only"].array == nil && p["allow_fallbacks"].bool != false)
+        #expect(p["data_collection"].string == "deny")
+    }
     @Test func childrenEndWithTheApp() async throws {
         let mark = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         // Ignores a closed input and SIGTERM.

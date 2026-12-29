@@ -139,7 +139,8 @@ public final class ChatClient: ChatModel {
             b["reasoning"] = ["enabled": .bool(c.reasoning)]
             // Never route to a provider that keeps or trains on prompts.
             var route: [String: JSON] = ["data_collection": "deny"]
-            if !c.providers.isEmpty { route["only"] = .array(c.providers.map { .string($0) }); route["allow_fallbacks"] = false }
+            // Preferred, not required: a provider can stop serving a model, which would fail every request with 404.
+            if !c.providers.isEmpty { route["order"] = .array(c.providers.map { .string($0) }) }
             b["provider"] = .object(route)
         }
         r.httpBody = JSON.object(b).data

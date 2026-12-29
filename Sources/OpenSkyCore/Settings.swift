@@ -32,8 +32,8 @@ public struct ModelConfig: Codable, Sendable, Hashable {
     /// Any OpenAI-compatible endpoint works, including a local one.
     public var baseURL = "https://openrouter.ai/api/v1"
     public var model = "deepseek/deepseek-v4.1-flash-1214"
-    /// OpenRouter provider pin. Empty lets OpenRouter choose.
-    public var providers: [String] = ["perplexity"]
+    /// OpenRouter providers to try first. Empty lets OpenRouter choose.
+    public var providers: [String] = []
     public var reasoning = false
     public init() {}
     /// A partial block keeps what it says. It must never fall back to another provider as a whole.
