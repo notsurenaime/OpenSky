@@ -42,10 +42,10 @@ public struct MusicTool: Tool {
         switch a["action"].string {
         case "play": return try await play(a["kind"].string ?? "song", q)
         case "pause": _ = try await call("pause"); return .done(L("Musik pausiert", "Music paused"))
-        case "resume": _ = try await call("resume"); return try await started()
+        case "resume": return try await started(call("resume"))
         case "stop": _ = try await call("stop"); return .done(L("Musik gestoppt", "Music stopped"))
-        case "next": _ = try await call("next"); return try await started()
-        case "previous": _ = try await call("previous"); return try await started()
+        case "next": return try await started(call("next"))
+        case "previous": return try await started(call("previous"))
         case "restart": _ = try await call("restart"); return .done(L("Von vorn", "From the start"))
         case "volume": _ = try await call("set_volume", ["percent": try number(0...100)]); return .done(L("Musik \(v!) %", "Music \(v!)%"))
         case "volume_change": _ = try await call("adjust_volume", ["delta": try number(-100...100)]); return .done(v! > 0 ? L("Musik lauter", "Music louder") : L("Musik leiser", "Music quieter"))
@@ -67,30 +67,30 @@ public struct MusicTool: Tool {
 
     private func play(_ kind: String, _ q: String?) async throws -> ToolOutput {
         func need() throws -> JSON { guard let q, !q.isEmpty else { throw SkyError("query is required", .invalid) }; return .string(q.clipped(400)) }
-        let before = try? await call("status", read: true)
+        let receipt: JSON
         var hint = ""
         let clock = Stopwatch()
         switch kind {
-        case "song": _ = try await call("play_search", ["query": try need()], timeout: 40)
-        case "mood": _ = try await call("play_mood", ["mood": try need()], timeout: 40)
-        case "station": _ = try await call("play_station", ["query": try need()], timeout: 40)
+        case "song": receipt = try await call("play_search", ["query": try need()], timeout: 40)
+        case "mood": receipt = try await call("play_mood", ["mood": try need()], timeout: 40)
+        case "station": receipt = try await call("play_station", ["query": try need()], timeout: 40)
         case "mix":
-            do { _ = try await call("play_mix", timeout: 40) }
+            do { receipt = try await call("play_mix", timeout: 40) }
             catch let e as SkyError where [.auth, .message].contains(e.kind) {
                 // "Mach Musik an" should play something. What was heard on this Mac needs no account.
-                do { _ = try await call("resume_last", timeout: 40) }
+                do { receipt = try await call("resume_last", timeout: 40) }
                 catch let f as SkyError where [.auth, .message].contains(f.kind) {
-                    do { _ = try await call("play_history", timeout: 40) } catch is SkyError { throw e }
+                    do { receipt = try await call("play_history", timeout: 40) } catch is SkyError { throw e }
                 }
                 if e.kind == .auth { hint = L("Google-Anmeldung abgelaufen, das ist zuletzt Gehörtes", "Google sign-in expired, this is what you heard last") }
             }
-        case "similar": _ = try await call("start_radio", timeout: 40)
-        case "last": _ = try await call("resume_last", timeout: 40)
+        case "similar": receipt = try await call("start_radio", timeout: 40)
+        case "last": receipt = try await call("resume_last", timeout: 40)
         case "artist", "album":
             let r = try await call("search", ["query": try need(), "category": .string(kind + "s"), "limit": 3], timeout: 30, read: true)
             // Fall back to a plain song search if the catalogue has no such page.
-            guard let id = Self.firstID(r, ["browse_id", "browseId", "id", "playlist_id"]) else { _ = try await call("play_search", ["query": try need()], timeout: 40); break }
-            _ = try await call("play_" + kind, ["id": .string(id)], timeout: 40)
+            guard let id = Self.firstID(r, ["browse_id", "browseId", "id", "playlist_id"]) else { receipt = try await call("play_search", ["query": try need()], timeout: 40); break }
+            receipt = try await call("play_" + kind, ["id": .string(id)], timeout: 40)
         case "playlist":
             let r = try await call("list_playlists", ["limit": 50], timeout: 30, read: true)
             let rows = Self.rows(r)
@@ -101,15 +101,21 @@ public struct MusicTool: Tool {
                 let names = (near.isEmpty ? rows : near).prefix(8).compactMap { $0["title"].string ?? $0["name"].string }
                 throw SkyError(L("Welche Playlist? ", "Which playlist? ") + names.joined(separator: ", "), .ambiguous)
             }
-            _ = try await call("play_playlist", ["playlist_id": .string(id)], timeout: 40)
+            receipt = try await call("play_playlist", ["playlist_id": .string(id)], timeout: 40)
         default: throw SkyError("Unknown kind", .invalid)
         }
         let asked = clock.ms
-        // Where the time goes, and whether the same title came again.
-        func note(_ ok: Bool, _ same: Bool) { Trace.event("music_start", ["kind": .string(kind), "service_ms": .int(asked), "player_ms": .int(clock.ms - asked), "ok": .bool(ok), "same_title": .bool(same)]) }
+        let proof = Self.verified(receipt)
+        func note(_ ok: Bool) {
+            Trace.event("music_start", ["kind": .string(kind), "service_ms": .int(asked),
+                "player_ms": .int(clock.ms - asked), "ok": .bool(ok),
+                "verified_inline": .bool(proof), "backend_ms": receipt["start_ms"],
+                "prepare_ms": receipt["prepare_ms"], "first_signal_ms": receipt["first_signal_ms"],
+                "verify_ms": receipt["verify_ms"], "signal": receipt["signal_kind"]])
+        }
         var out: ToolOutput
-        do { out = try await started(changedFrom: kind == "similar" ? nil : before?["current"].string) } catch { note(false, false); throw error }
-        note(true, before.map(Self.track) == out.summary)
+        do { out = try await started(receipt) } catch { note(false); throw error }
+        note(true)
         if !hint.isEmpty { out.summary += " · " + hint; out.text += " (" + hint + ")" }
         return out
     }
@@ -128,16 +134,39 @@ public struct MusicTool: Tool {
         let t = track(s)
         return "\(playing ? "playing" : s["paused"].bool == true && !t.isEmpty ? "paused" : "stopped")\(t.isEmpty ? "" : ": " + t), volume \(s["volume"].int ?? 0)%, position \(s["elapsed"].int ?? 0)/\(s["duration"].int ?? 0) s"
     }
-    /// Starting a stream takes a moment. Success is reported once the player confirms it.
-    private func started(changedFrom old: String? = nil) async throws -> ToolOutput {
-        var last: JSON = .null
-        for i in 0..<36 {
-            if i > 0 { try await Task.sleep(for: .milliseconds(i < 10 ? 60 : 160)) }
-            last = try await call("status", read: true)
-            let playing = last["playing"].bool == true && last["paused"].bool != true && last["stale"].bool != true
-            if playing, i > 8 || old == nil || last["current"].string != old { let t = Self.track(last); return .done(t.isEmpty ? L("Musik läuft", "Music is playing") : t) }
+    // A queue change alone proves nothing. Pear verifies the requested ID
+    // and audio output or progress during this command, including replays.
+    static func verified(_ r: JSON) -> Bool {
+        guard r["backend"].string == "pear", r["paused"].bool == false,
+              r["stale"].bool != true, r["playing"].bool != false,
+              let id = r["id"].string, !id.isEmpty,
+              (r["current"].string ?? id) == id else { return false }
+        return ["audio", "progress"].contains(r["playback_check"].string ?? "")
+    }
+    private func started(_ receipt: JSON) async throws -> ToolOutput {
+        try Task.checkCancellation()
+        func done(_ s: JSON) -> ToolOutput {
+            let t = Self.track(s)
+            return .done(t.isEmpty ? L("Musik läuft", "Music is playing") : t)
         }
-        throw SkyError(L("Der Player hat den Start nicht bestätigt.", "The player did not confirm playback.") + " " + (last["note"].string ?? "").clipped(120))
+        if Self.verified(receipt) { return done(receipt) }
+        let expected = receipt["id"].string ?? receipt["current"].string
+        let clock = Stopwatch()
+        var last: JSON = .null
+        for delay in [0, 50, 90, 150, 220, 310, 420, 540, 620, 720, 780, 850] {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            try Task.checkCancellation()
+            let left = 5000 - clock.ms
+            if left <= 0 { break }
+            last = try await call("status", timeout: min(2, Double(left) / 1000), read: true)
+            if let expected, last["current"].string != expected { continue }
+            if last["backend"]["active"].string == "pear" || last["playback_check"].string != nil {
+                guard ["audio", "progress"].contains(last["playback_check"].string ?? "") else { continue }
+            }
+            if last["playing"].bool == true, last["paused"].bool != true,
+               last["stale"].bool != true { return done(last) }
+        }
+        throw SkyError(L("Der Player hat den Start nicht bestätigt.", "The player did not confirm playback.") + " " + (last["note"].string ?? "").clipped(120), .timeout)
     }
 }
 

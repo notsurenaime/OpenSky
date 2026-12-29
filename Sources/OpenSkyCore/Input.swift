@@ -73,12 +73,13 @@ enum Input {
 
     /// Borrows the mouse for a moment and puts it back. False if the person holds a button down.
     private static func borrow(_ p: CGPoint, _ act: (CGEventSource?) -> Void) -> Bool {
-        for _ in 0..<40 where CGEventSource.buttonState(.hidSystemState, button: .left) { usleep(50_000) }
-        guard !CGEventSource.buttonState(.hidSystemState, button: .left) else { return false }
+        guard !Task.isCancelled, !CGEventSource.buttonState(.hidSystemState, button: .left),
+              !CGEventSource.buttonState(.hidSystemState, button: .right) else { return false }
         let s = source(), home = CGEvent(source: nil)?.location
         let move = CGEvent(mouseEventSource: s, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)
         move?.flags = []; post(move)
         usleep(12_000)
+        guard !Task.isCancelled, let point = CGEvent(source: nil)?.location, hypot(point.x - p.x, point.y - p.y) < 3 else { return false }
         act(s)
         usleep(20_000)
         // Only if the person has not moved it themselves in the meantime.
@@ -115,7 +116,7 @@ enum Input {
     private static func write(_ text: String) {
         let s = source()
         var units = Array(text.utf16)[...]
-        while !units.isEmpty {
+        while !units.isEmpty, !Task.isCancelled {
             var n = min(18, units.count)
             if n < units.count, UTF16.isLeadSurrogate(units[units.startIndex + n - 1]) { n -= 1 }
             let chunk = Array(units.prefix(n))

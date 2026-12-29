@@ -43,6 +43,7 @@ public struct MacDesktop: Desktop {
     }
     public func perform(_ step: ScreenTool.Step, on node: UINode?) async -> Bool {
         let app = await front()
+        guard app.pid > 0, !Task.isCancelled else { return false }
         func click(_ n: UINode) async -> Bool { await reader.reaches(n.center, pid: app.pid) && Input.click(n.center) }
         switch step {
         case .press:
@@ -60,20 +61,29 @@ public struct MacDesktop: Desktop {
         case .menu(let path): return await reader.choose(path)
         case .wait: return true
         case .write(_, let text, let submit):
-            guard let node else { return false }
+            guard let node, !node.secure, node.isField || node.role == "slider" else { return false }
             if node.role == "slider" { return await Double(text.replacingOccurrences(of: ",", with: ".")).asyncMap { await reader.slide(node.id, $0) } ?? false }
             if !submit, await reader.setValue(node.id, text) { return true }
             _ = await reader.focus(node.id)
-            try? await Task.sleep(for: .milliseconds(50))
-            if await !reader.takesInput(node.id, pid: app.pid) {
+            func focused() async -> Bool {
+                guard !Task.isCancelled, await front().pid == app.pid else { return false }
+                return await reader.takesInput(node.id, pid: app.pid)
+            }
+            if !(await focused()) { try? await Task.sleep(for: .milliseconds(35)) }
+            if !(await focused()) {
+                guard !Task.isCancelled, await front().pid == app.pid else { return false }
                 guard await click(node) else { return false }
                 try? await Task.sleep(for: .milliseconds(80))
                 // Typing anywhere else could overwrite something.
-                guard await reader.takesInput(node.id, pid: app.pid) else { return false }
+                guard await focused() else { return false }
             }
-            guard await Input.key("cmd+a") else { return false }
+            guard await Input.key("cmd+a"), await focused() else { return false }
             Input.type(text)
-            if submit { try? await Task.sleep(for: .milliseconds(40)); return await Input.key("enter") }
+            if submit {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard await focused(), await reader.holds(node.id, text) else { return false }
+                return await Input.key("enter")
+            }
             return true
         case .key(let k): return await Input.key(k)
         case .scroll(_, let n):
@@ -111,7 +121,9 @@ public struct ScreenTool: Tool {
     }
 
     static func steps(_ a: JSON) throws -> [Step] {
-        try (a["steps"].array ?? []).map { s in
+        let items = a["steps"].array ?? []
+        guard items.count <= 8 else { throw SkyError("Use at most 8 steps in one view.", .invalid) }
+        return try items.map { s in
             func id() throws -> Int { guard let i = s["id"].int else { throw SkyError("id is required", .invalid) }; return i }
             switch s["do"].string {
             case "press": return .press(try id())
@@ -136,15 +148,21 @@ public struct ScreenTool: Tool {
     /// Reads the window. Right after a start or a click it may still be on its way.
     private func view(_ app: FrontApp, visual: Bool = false) async throws -> UISnapshot {
         var s: UISnapshot?
-        for i in 0..<10 {
-            do { s = try await desktop.snapshot(app) } catch let e as SkyError where e.kind == .message && i < 9 { try await Task.sleep(for: .milliseconds(200)); continue }
-            // Browsers need a moment after the first request before their tree is complete.
-            if let n = s?.nodes.count, n >= 4 || i >= 2 { break }
-            try await Task.sleep(for: .milliseconds(300))
+        for delay in [0, 60, 140, 250, 400] {
+            try Task.checkCancellation()
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            do { s = try await desktop.snapshot(app) }
+            catch let e as SkyError where e.kind == .message { s = nil; continue }
+            // Small native dialogs may already be complete.
+            if let state = s, state.nodes.count >= 4 || state.nodes.contains(where: { $0.isField }) || delay >= 140 { break }
         }
-        guard var s else { throw SkyError("No window", .invalid) }
+        guard var s else { throw SkyError("No window") }
         // Window buttons alone mean that the app does not describe what it shows.
-        if visual || s.nodes.count(where: \.interactive) < 6 { s.nodes += await desktop.sight(app).filter { n in !s.nodes.contains { $0.label == n.label && abs($0.center.x - n.center.x) < 30 && abs($0.center.y - n.center.y) < 14 } } }
+        let sparse = s.nodes.count(where: \.interactive) <= 3 && !s.nodes.contains(where: { $0.isField })
+        if visual || sparse, !s.nodes.contains(where: { $0.secure }), !PictureTool.keepsSecrets(app.name) {
+            s.nodes += await desktop.sight(app).filter { n in !s.nodes.contains { $0.label == n.label && abs($0.center.x - n.center.x) < 30 && abs($0.center.y - n.center.y) < 14 } }
+        }
+        try Task.checkCancellation()
         return s
     }
     private static func handover() -> SkyError { Trace.event("took_over"); return SkyError(L("Du hast übernommen. Ich habe angehalten.", "You took over, so I stopped."), .declined) }
@@ -152,6 +170,7 @@ public struct ScreenTool: Tool {
     private func tookOver(_ x: ToolContext) async -> Bool { await memory.hands != x.handsOn() }
 
     public func run(_ a: JSON, _ x: ToolContext) async throws -> ToolOutput {
+        try Task.checkCancellation()
         let app = await desktop.front()
         let visual = a["visual"].bool == true
         if a["action"].string == "look" {
@@ -161,11 +180,12 @@ public struct ScreenTool: Tool {
             await memory.keep(app, s, x.handsOn())
             // Without this hint the planner presses keys blindly.
             let sees = await desktop.sees(), blind = !sees && s.nodes.count(where: \.interactive) < 6
-            return ToolOutput(s.render() + (blind ? "\n(This app does not describe its controls, and OpenSky may not read the picture of the window. Use only the menu step or shortcuts you are sure of. Otherwise stop and say that screen recording for OpenSky has to be allowed in the settings of OpenSky under Start.)" : ""), image: visual ? await desktop.picture(app) : nil)
+            return ToolOutput(s.render() + (blind ? "\n(This app does not describe its controls, and OpenSky may not read the picture of the window. Use only the menu step or shortcuts you are sure of. Otherwise stop and say that screen recording for OpenSky has to be allowed in the settings of OpenSky under Start.)" : ""), image: visual && !s.nodes.contains(where: { $0.secure }) ? await desktop.picture(app) : nil)
         }
         if a["action"].string == "menus" {
             return ToolOutput(MenuCommand.render(try await desktop.menus(app), app.name))
         }
+        guard ["act", "show"].contains(a["action"].string ?? "") else { throw SkyError("Unknown screen action", .invalid) }
         let planned = try Self.steps(a)
         // Menu commands and shortcuts need no look first, so an app without a window can be used as well.
         var kept = await memory.last
@@ -177,7 +197,7 @@ public struct ScreenTool: Tool {
         if a["action"].string == "show" {
             guard let i = a["id"].int, let n = old.node(i) else { throw SkyError("unknown id", .invalid) }
             let now = try await view(app, visual: n.role == "seen")
-            guard let n = now.same(as: n) else { throw SkyError("That control moved. Use look again.", .invalid) }
+            guard same(now.place, old.place), now.url == old.url, let n = now.same(as: n) else { throw SkyError("That control moved. Use look again.", .invalid) }
             await memory.keep(app, now)
             await x.point(n.center, n.label, false)
             return .done(n.label.isEmpty ? L("Hier", "Here") : n.label.clipped(60))
@@ -203,14 +223,16 @@ public struct ScreenTool: Tool {
             guard let i = s.target else { return nil }
             guard let n = old.node(i) else { throw SkyError("Unknown id \(i). Use look again.", .invalid) }
             if n.secure { throw SkyError(L("Passwortfelder füllst du bitte selbst aus.", "Please fill in password fields yourself."), .declined) }
+            if case .write = s, !n.isField && n.role != "slider" { throw SkyError("Use write only on a field or slider.", .invalid) }
             if case .scroll = s { return nil }
             return n
         }
         let keys = steps.compactMap { if case .key(let k) = $0 { k } else { nil } }
         // Decide on what has the focus now, not on what had it when the planner looked.
-        let present = keys.contains("enter") || keys.contains("space") ? try await desktop.snapshot(app) : old
+        let present = keys.contains(where: { ["enter", "space", "backspace"].contains($0) }) ? try await desktop.snapshot(app) : old
         var known = old
-        for i in known.nodes.indices { known.nodes[i].focused = present.nodes.contains { $0.focused && $0.role == known.nodes[i].role && $0.label == known.nodes[i].label && $0.page == known.nodes[i].page } }
+        let focused = present.nodes.first(where: \.focused).flatMap { old.same(as: $0) }?.id
+        for i in known.nodes.indices { known.nodes[i].focused = known.nodes[i].id == focused }
         let reason = Guard.reason(app: app.name, window: old.window, targets: targets + commands, keys: keys) ?? Guard.keyboard(steps, in: known)
         if let reason {
             let detail = steps.map { s -> String in
@@ -220,6 +242,7 @@ public struct ScreenTool: Tool {
             guard await x.confirm("\(app.name) · \(reason)\n\(detail)") else { throw SkyError(L("Abgebrochen.", "Cancelled."), .declined) }
         }
 
+        let actionClock = Stopwatch()
         var current = old, before = old, restless: Set<String> = [], acted: [(Step, UINode?)] = []
         for (i, step) in steps.enumerated() {
             try Task.checkCancellation()
@@ -233,34 +256,65 @@ public struct ScreenTool: Tool {
             if case .wait(let text, let seconds) = step {
                 // A text that never comes must not cost the whole time: once the window has settled, the planner decides again.
                 let end = ContinuousClock.now + .seconds(seconds)
-                var same = 0, last = 0
+                var same = 0, last: Int?, found = text.isEmpty
+                let term = text.folded
+                var pause = 0
                 while ContinuousClock.now < end {
-                    try await Task.sleep(for: .milliseconds(text.isEmpty ? 250 : 400))
+                    try Task.checkCancellation()
+                    if pause > 0 { try await Task.sleep(until: min(end, .now + .milliseconds(pause)), clock: .continuous) }
+                    pause = min(pause + 75, 350)
+                    guard hands == x.handsOn(), await desktop.front().pid == app.pid else { throw Self.handover() }
                     guard !text.isEmpty, let s = try? await desktop.snapshot(app) else { continue }
-                    if s.window.folded.contains(text.folded) || s.nodes.contains(where: { $0.label.folded.contains(text.folded) || $0.value.folded.contains(text.folded) }) { break }
-                    same = s.signature == last ? same + 1 : 0; last = s.signature
+                    current = s
+                    if s.window.folded.contains(term) || s.nodes.contains(where: { !$0.secure && ($0.label.folded.contains(term) || $0.value.folded.contains(term)) }) { found = true; break }
+                    let signature = s.signature
+                    same = signature == last ? same + 1 : 0; last = signature
                     if same >= Self.settled { break }
+                }
+                if !found {
+                    await memory.keep(app, current, x.handsOn())
+                    return ToolOutput("Wait condition not met. Remaining steps skipped.\n" + current.render()).without()
                 }
                 acted.append((step, nil))
                 continue
             }
             // Look again right before acting. Nothing is clicked from a stale position.
-            if step.target != nil || i == steps.count - 1 { current = try await fresh(app, old, step) }
+            do { current = try await fresh(app, old, step) }
+            catch let e as SkyError where e.kind == .message && old.place == 0 && step.target == nil {
+                current = UISnapshot(app: app.name, nodes: [])
+            }
             if i == 0 { restless = Effect.restless(old, current) }
-            guard same(await desktop.window(app), old.place) else {
-                current = try await view(app)
+            guard same(current.place, old.place) else {
                 await memory.keep(app, current, x.handsOn())
                 return ToolOutput("Step \(i + 1) not done, another window of \(app.name) is in front now. Go on only if it is the one the request is about.\n" + current.render()).without()
+            }
+            if old.url != current.url || (old.window != current.window && old.place != 0) {
+                await memory.keep(app, current, x.handsOn())
+                return ToolOutput("Step \(i + 1) not done, the page or document changed. Check the new state.\n" + current.render()).without()
+            }
+            if case .key = step, reason == nil, Guard.keyboard([step], in: current) != nil { throw Self.handover() }
+            if let (prior, control) = acted.last, case .write(_, _, false) = prior,
+               Effect.judge(prior, control, before: before, after: current) != .confirmed {
+                await memory.keep(app, current, x.handsOn())
+                return ToolOutput("Previous field not confirmed. Remaining steps skipped.\n" + current.render()).without()
             }
             var node: UINode?
             if let id = step.target, let planned = old.node(id) {
                 guard let n = current.same(as: planned) else { await memory.keep(app, current); return ToolOutput("Step \(i + 1) not done, the control changed. Current state:\n" + current.render()).without() }
                 guard n.enabled || { if case .scroll = step { true } else { false } }() else { return ToolOutput("Step \(i + 1) not done, \"\(n.label)\" is disabled.\n" + current.render()).without() }
                 if n.secure { throw SkyError(L("Passwortfelder füllst du bitte selbst aus.", "Please fill in password fields yourself."), .declined) }
+                if n.role == "seen", min(n.confidence, planned.confidence) < 0.65 {
+                    return ToolOutput("Uncertain OCR target. Use an accessible control or a menu.").without()
+                }
+                if case .press = step, ["switch", "checkbox"].contains(n.role), n.selected != planned.selected {
+                    await memory.keep(app, current, x.handsOn())
+                    return ToolOutput("The switch already changed. Reassess, do not toggle blindly.\n" + current.render()).without()
+                }
                 node = n
                 if case .scroll = step {} else { await x.point(n.center, n.label, true) }
             } else if current.nodes.contains(where: { $0.focused && $0.secure }) { throw SkyError(L("Passwortfelder füllst du bitte selbst aus.", "Please fill in password fields yourself."), .declined) }
             guard hands == x.handsOn(), await desktop.front().pid == app.pid, same(await desktop.window(app), old.place) else { throw Self.handover() }
+            try Task.checkCancellation()
             before = current
             guard await desktop.perform(step, on: node) else {
                 let s = try await view(app)
@@ -274,36 +328,43 @@ public struct ScreenTool: Tool {
         var after = before, last = 0, effect = Effect.missing("")
         // Heavy pages take long to read and films never hold still, so time decides and not only the number of looks.
         let clock = Stopwatch()
-        for i in 0..<12 {
-            if i > 1, clock.ms > (effect.counts ? 1200 : 2500) { break }
-            try await Task.sleep(for: .milliseconds(i < 4 ? 60 : 130))
+        var reads = 0
+        for delay in [18, 35, 65, 110, 170, 240, 310, 400] {
+            if reads > 0, clock.ms > (effect.counts ? 500 : 1300) { break }
+            try await Task.sleep(for: .milliseconds(delay))
+            reads += 1
             let now = await desktop.front()
             if now.pid != app.pid {
+                if await tookOver(x) { throw Self.handover() }
                 after = (try? await view(now)) ?? UISnapshot(app: now.name, nodes: [])
                 await memory.keep(now, after, x.handsOn())
                 return ToolOutput("The front app is now \(now.name).\n" + after.render())
             }
-            guard let next = try? await fresh(app, old, step) else {
-                // The last window closed, which can be exactly what was wanted.
+            do { after = try await fresh(app, old, step) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                // Inaccessible, closed and timed-out windows are not proof.
+                try Task.checkCancellation()
+                if reads < 2 { continue }
                 await memory.keep(app, UISnapshot(app: app.name, nodes: []), x.handsOn())
-                return a["last"].bool == true ? .done(targets.last?.label.clipped(60) ?? L("Erledigt", "Done")) : ToolOutput("Done. \(app.name) has no open window now.")
+                return ToolOutput("Sent, but the window could not be read. Verify before continuing. Do not repeat.").without()
             }
-            after = next
             effect = Effect.judge(step, node, before: before, after: after, restless: restless)
-            let s = after.signature
+            let s = after.signature(near: node, controlsOnly: true)
+            if !effect.counts, reads >= 5, s == last, clock.ms >= 380, !after.partial, after.url.isEmpty { break }
             if effect == .confirmed, a["last"].bool == true || s == last { break }
             if effect == .changed, s == last { break }
             last = s
         }
         // Earlier fields of the same batch have to hold their text as well.
-        if effect.counts, after.place == before.place {
+        if effect.counts {
             for (s, n) in acted.dropLast() {
-                guard case .write(_, _, false) = s, let n, after.same(as: n) != nil else { continue }
+                guard case .write(_, _, false) = s, let n else { continue }
                 let e = Effect.judge(s, n, before: before, after: after)
                 if !e.counts { effect = e }
             }
         }
-        Trace.event("screen", ["steps": .array(steps.map { .string($0.kind) }), "effect": .string(effect.word), "controls": .int(after.nodes.count(where: \.interactive))])
+        Trace.event("screen", ["ms": .int(actionClock.ms), "verify_ms": .int(clock.ms), "reads": .int(reads), "steps": .array(steps.map { .string($0.kind) }), "effect": .string(effect.word), "controls": .int(after.nodes.count(where: \.interactive))])
         await memory.keep(app, after, x.handsOn())
         let label = (commands.last ?? targets.last)?.label.clipped(60) ?? ""
         let name = label.isEmpty ? L("Erledigt", "Done") : label
@@ -316,7 +377,10 @@ public struct ScreenTool: Tool {
     /// Text read from the picture has to be read again before it may be used as a target.
     private func fresh(_ app: FrontApp, _ old: UISnapshot, _ step: Step) async throws -> UISnapshot {
         var s = try await desktop.snapshot(app)
-        if old.nodes.contains(where: { $0.role == "seen" }) { s.nodes += await desktop.sight(app) }
+        if let id = step.target, old.node(id)?.role == "seen", !s.nodes.contains(where: { $0.secure }), !PictureTool.keepsSecrets(app.name) {
+            s.nodes += await desktop.sight(app)
+        }
+        try Task.checkCancellation()
         return s
     }
     /// A control in the middle of the main area, as the place to scroll.
@@ -329,7 +393,7 @@ public struct ScreenTool: Tool {
     /// Looks without any change after which waiting for a text ends early.
     static let settled = 8
     /// 0 means that the window is not known.
-    private func same(_ a: Int, _ b: Int) -> Bool { a == 0 || b == 0 || a == b }
+    private func same(_ a: Int, _ b: Int) -> Bool { b == 0 || a == b }
 }
 
 extension Optional where Wrapped: Sendable {

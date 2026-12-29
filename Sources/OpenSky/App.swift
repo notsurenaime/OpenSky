@@ -7,6 +7,11 @@ import SwiftUI
     let engine = Engine()
     private(set) lazy var session = Session(engine: engine)
     private(set) lazy var capsule = CapsulePanel(session)
+    let signals = Signals()
+    private let workspaceKey = Hotkey(id:2)
+    private var workspaceOrigin: NSRunningApplication?
+    private var workspaceWindow: NSWindow?
+    private var workspaceKeyActive = false
     private let hotkey = Hotkey()
     private var item: NSStatusItem?, window: NSWindow?, pressed = Date.distantPast, escapes: Any?, lastEscape = Date.distantPast, held = false
     var simulation: String?
@@ -25,6 +30,9 @@ import SwiftUI
         hotkey.onPress = { [weak self] in self?.keyDown() }
         hotkey.onRelease = { [weak self] in self?.keyUp() }
         if !hotkey.register() { Trace.event("hotkey_taken") }
+        workspaceKey.onPress = { [weak self] in self?.showWorkspace() }
+        workspaceKeyActive = workspaceKey.register(Hotkey.work)
+        signals.start(engine)
         let c = NSWorkspace.shared.notificationCenter
         c.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.woke() } }
         c.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.session.listener.stop() } }
@@ -86,6 +94,7 @@ import SwiftUI
         func add(_ t: String, _ a: Selector, on: Bool? = nil, _ note: String = "") { let i = m.addItem(withTitle: t, action: a, keyEquivalent: ""); i.target = self; if let on { i.state = on ? .on : .off }; if !note.isEmpty { i.badge = NSMenuItemBadge(string: note) } }
         add(L("Sprechen", "Talk"), #selector(talk), Hotkey.combo.label)
         add(L("Tippen …", "Type …"), #selector(type))
+        add(L("Arbeitsbereich …","Workspace …"),#selector(showWorkspace),workspaceKeyActive ? Hotkey.work.label : "")
         m.addItem(.separator())
         add(L("Auf Rufnamen hören", "Listen for the wake word"), #selector(toggleWake), on: Settings.current.wakeEnabled)
         add(L("Antworten vorlesen", "Speak replies"), #selector(toggleSpeech), on: Settings.current.speakReplies)
@@ -96,6 +105,39 @@ import SwiftUI
         add(L("Einstellungen …", "Settings …"), #selector(settings))
         add(L("OpenSky beenden", "Quit OpenSky"), #selector(quit))
         return m
+    }
+    @objc func showWorkspace() {
+        if let w = workspaceWindow, w.isKeyWindow { w.close(); return }
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { workspaceOrigin = front }
+        if let w = workspaceWindow, w.isVisible {
+            NSApp.activate()
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
+        let app = FrontApp(name:front?.localizedName ?? "",bundle:front?.bundleIdentifier ?? "",pid:front?.processIdentifier ?? 0)
+        if workspaceWindow == nil {
+            let w = NSWindow(contentRect:NSRect(x:0,y:0,width:800,height:550),styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+            w.title = "Sky · Arbeitsbereich"; w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden
+            w.minSize = NSSize(width:695,height:455); w.center(); w.setFrameAutosaveName("workspace")
+            w.isReleasedWhenClosed = false
+            NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:w,queue:.main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.workspaceWindow?.contentView = nil
+                    let origin = self.workspaceOrigin
+                    self.workspaceOrigin = nil
+                    if NSApp.isActive, let origin, !origin.isTerminated {
+                        NSApp.yieldActivation(to:origin)
+                        origin.activate()
+                    }
+                }
+            }
+            workspaceWindow = w
+        }
+        workspaceWindow?.contentView = NSHostingView(rootView:WorkspaceView(engine:engine,signals:signals,front:app))
+        NSApp.activate()
+        workspaceWindow?.makeKeyAndOrderFront(nil)
     }
     @objc private func talk() { session.beginListening() }
     @objc private func type() { session.beginTyping() }

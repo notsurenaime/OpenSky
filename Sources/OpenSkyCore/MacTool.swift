@@ -96,6 +96,9 @@ public struct MacTool: Tool {
             let pid = r.processIdentifier
             // Later steps read the front window, so wait until the switch really happened.
             for _ in 0..<40 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { try await Task.sleep(for: .milliseconds(25)) }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                return ToolOutput("Application launched but focus is unconfirmed. Verify before acting.").without()
+            }
             return .done(app.name)
         case "quit_app", "hide_app":
             let app = try await apps.find(a["app"].string ?? x.app.name)

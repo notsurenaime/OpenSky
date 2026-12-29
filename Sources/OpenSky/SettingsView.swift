@@ -75,7 +75,13 @@ struct SettingsView: View {
         }
         .onChange(of: file) { old, new in
             guard new != Settings.current else { return }
-            Settings.update { $0 = new }
+            Settings.update { current in
+                // The separate workspace can change these while Settings is open.
+                var next = new
+                next.lifeEnabled = current.lifeEnabled; next.saveJobs = current.saveJobs
+                next.notifyJobs = current.notifyJobs; next.notifyMeetings = current.notifyMeetings; next.notifyBudget = current.notifyBudget
+                current = next
+            }
             if old.wakeEnabled != new.wakeEnabled || old.wakeWords != new.wakeWords || old.microphone != new.microphone || old.language != new.language { app.session.listenForWake() }
             if old.servers != new.servers { Task { await app.engine.connections.configure(new.servers) } }
             app.capsule.refresh()

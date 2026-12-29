@@ -48,7 +48,9 @@ enum Sight {
             guard let t = o.topCandidates(1).first, t.confidence > 0.3 else { return nil }
             let b = o.boundingBox.cgRect
             let f = CGRect(x: frame.minX + b.minX * frame.width, y: frame.minY + (1 - b.maxY) * frame.height, width: b.width * frame.width, height: b.height * frame.height)
-            return UINode(id: 9000 + i, role: "seen", label: t.string, frame: f, actions: ["click"], page: false)
+            var node = UINode(id: 9000 + i, role: "seen", label: t.string, frame: f, actions: ["click"], page: false)
+            node.confidence = t.confidence
+            return node
         }
     }
 }

@@ -18,6 +18,7 @@ public struct MCPResult: Sendable, Equatable {
     public var isError: Bool
     /// data: URL of the first picture in the answer.
     public var image: String?
+    var structured: JSON?
     public init(text: String, isError: Bool, image: String? = nil) { self.text = text; self.isError = isError; self.image = image }
     public var json: JSON { (try? JSON.parse(text)) ?? .string(text) }
 }
@@ -111,7 +112,9 @@ public actor MCPClient {
         if text.isEmpty, !r["structuredContent"].isNull { text = r["structuredContent"].text }
         let image = (r["content"].array ?? []).first { $0["type"].string == "image" }?["data"].string.flatMap(Picture.link(base64:))
         if text.isEmpty, image != nil { text = "The service returned this picture." }
-        return MCPResult(text: text, isError: r["isError"].bool ?? false, image: image)
+        var result = MCPResult(text: text, isError: r["isError"].bool ?? false, image: image)
+        if !r["structuredContent"].isNull { result.structured = r["structuredContent"] }
+        return result
     }
 
     public func disconnect() {
@@ -268,13 +271,13 @@ final class HTTPTransport: MCPTransport {
     private let sink = Mutex<(@Sendable (JSON) -> Void)?>(nil)
     private let ended = Mutex<(@Sendable () -> Void)?>(nil)
 
-    init(url: String, secret: String?) throws {
+    init(url: String, secret: String?, transient: [String:String] = [:]) throws {
         guard let u = URL(string: url), let host = u.host() else { throw SkyError(L("Ungültige Serveradresse.", "Invalid server address."), .invalid) }
         guard u.scheme == "https" || ["localhost", "127.0.0.1", "::1"].contains(host) else {
             throw SkyError(L("Entfernte Server brauchen https.", "Remote servers need https."), .invalid)
         }
         self.url = u
-        var h: [String: String] = [:]
+        var h = transient
         if let secret {
             guard let raw = Secrets.read(secret), let o = try? JSON.parse(raw).object else {
                 throw SkyError(L("Die Anmeldung fehlt. Importiere den Server neu.", "Sign-in is missing. Import the server again."), .auth)

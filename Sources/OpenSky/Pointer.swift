@@ -31,7 +31,7 @@ import QuartzCore
         let k = screen.backingScaleFactor; for l in [sun, chip, chipBack, halo] as [CALayer] { l.contentsScale = k }
         let o = screen.frame.origin, end = CGPoint(x: p.x - o.x, y: p.y - o.y), mouse = NSEvent.mouseLocation
         let start = at ?? CGPoint(x: mouse.x - o.x, y: mouse.y - o.y), d = hypot(end.x - start.x, end.y - start.y)
-        let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, time = calm ? 0.01 : min(0.34, 0.13 + d / 5200)
+        let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, time = calm ? 0.01 : click ? min(0.09, 0.035 + d / 16000) : min(0.34, 0.13 + d / 5200)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         sun.position = end; sun.opacity = 1; halo.position = end; halo.opacity = click ? 0 : 1
         let w = min(260, (label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width + 22)

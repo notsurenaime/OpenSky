@@ -35,20 +35,27 @@ enum Effect: Equatable {
 
     static func judge(_ step: ScreenTool.Step, _ target: UINode?, before: UISnapshot, after: UISnapshot, restless: Set<String> = []) -> Effect {
         let elsewhere = before.place != after.place || before.url != after.url || before.window != after.window
-        let now = target.flatMap { t in after.same(as: t) ?? after.nodes.first { $0.role == t.role && $0.page == t.page && abs($0.center.x - t.center.x) < 4 && abs($0.center.y - t.center.y) < 4 } }
+        let now = target.flatMap { after.same(as: $0) }
+        let incomplete = before.partial || after.partial
         switch step {
         case .wait: return .changed
         case .press, .double, .context, .menu:
-            if elsewhere { return .confirmed }
-            if let t = target, let n = now {
-                if ["checkbox", "switch"].contains(t.role) {
-                    return n.selected != t.selected ? .confirmed : .missing("\"\(t.label.clipped(60))\" still reads \(n.selected ? "on" : "off")")
+            if let t = target, ["checkbox", "switch"].contains(t.role) {
+                guard let n = now, before.place == after.place, before.url == after.url else {
+                    return .missing("switch state is no longer visible")
                 }
+                return n.selected != t.selected ? .confirmed : .missing("switch state unchanged")
+            }
+            if elsewhere && !incomplete { return .confirmed }
+            if let t = target, let n = now {
                 if ["radio", "tab"].contains(t.role), n.selected { return .confirmed }
                 if t.isField, n.focused { return .confirmed }
             }
         case .write(_, let text, let submit):
-            if submit, elsewhere { return .confirmed }
+            if submit, elsewhere, !incomplete { return .confirmed }
+            if !submit, now == nil || before.place != after.place || before.url != after.url {
+                return .missing("the original field is no longer visible")
+            }
             if let n = now, n.role == "slider", let want = Double(text.replacingOccurrences(of: ",", with: ".")) {
                 let is_ = Double(n.value.split(separator: " ").first ?? "") ?? .nan
                 return abs(is_ - want) <= max(0.02, abs(want) * 0.03) ? .confirmed : .missing("\"\(n.label.clipped(60))\" stands at \(n.value)")
@@ -67,16 +74,21 @@ enum Effect: Equatable {
                 if abs(d) >= 2 { (d > 0) == (lines > 0) ? (right += 1) : (wrong += 1) }
             }
             if right > wrong { return .confirmed }
-            if right + wrong == 0, difference(before, after).filter({ !restless.contains(spot($0)) }).count >= 3 { return .changed }
+            if !incomplete, right + wrong == 0, difference(before, after).filter({ !restless.contains(spot($0)) }).count >= 3 { return .changed }
             return .missing("nothing moved, this may be the end")
-        case .key: if elsewhere { return .confirmed }
+        case .key: if elsewhere && !incomplete { return .confirmed }
         }
+        guard !incomplete else { return .missing("only a partial view is available") }
         let new = difference(before, after).filter { !restless.contains(spot($0)) }
         let near = target.map { t in new.filter { n in
             let dx = max(0, max(n.frame.minX - t.frame.maxX, t.frame.minX - n.frame.maxX)), dy = max(0, max(n.frame.minY - t.frame.maxY, t.frame.minY - n.frame.maxY))
             return hypot(dx, dy) < 160
         } } ?? []
-        if !near.isEmpty || new.contains(where: { $0.interactive && $0.role != "slider" }) || new.count >= 3 { return .changed }
+        let changedControls = new.filter { $0.interactive && $0.role != "slider" }
+        if !near.isEmpty || (target == nil && !changedControls.isEmpty) ||
+            changedControls.contains(where: { $0.role == "menuitem" }) || (new.count >= 3 && !changedControls.isEmpty) {
+            return .changed
+        }
         // Moving the focus is what Tab and the arrows are for.
         if case .key = step, before.nodes.first(where: \.focused).map(spot) != after.nodes.first(where: \.focused).map(spot) { return .changed }
         return .missing(new.isEmpty ? "nothing visible changed" : "only something unrelated changed")

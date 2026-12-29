@@ -63,7 +63,7 @@ public enum Report {
         if !special.isEmpty { o.append("  Besonderes: " + count(special)) }
         if !all("picture").isEmpty { o.append("  Bilder: \(all("picture").count), ms " + middle(numbers(all("picture"), "ms")) + ", KB " + middle(numbers(all("picture"), "kb"))) }
         let songs = all("music_start")
-        if !songs.isEmpty { o.append("  Musikstart: Dienst ms " + middle(numbers(songs, "service_ms")) + " | Player ms " + middle(numbers(songs, "player_ms")) + " · gleicher Titel wie vorher \(songs.count { $0["same_title"].bool == true })") }
+        if !songs.isEmpty { o.append("  Musikstart: Dienst ms " + middle(numbers(songs, "service_ms")) + " | Player ms " + middle(numbers(songs, "player_ms")) + " · direkt bestätigt \(songs.count { $0["verified_inline"].bool == true })") }
 
         let marks = all("marked")
         title("GEMERKTE FEHLER  \(marks.count)")
@@ -77,5 +77,22 @@ public enum Report {
             }
         }
         return o.joined(separator: "\n")
+    }
+}
+
+extension Report {
+    public static func streaming() -> [String] {
+        let cutoff = Date().addingTimeInterval(-7*86400).ISO8601Format(.iso8601(timeZone:.current,includingFractionalSeconds:true))
+        let rows: [JSON] = ["events.1.jsonl","events.jsonl"].flatMap { file in
+            let raw = (try? String(contentsOf:Paths.logs.appendingPathComponent(file),encoding:.utf8)) ?? ""
+            return raw.split(separator:"\n").filter { $0.contains("\"music_start\"") }.compactMap { try? JSON.parse(String($0)) }.filter { ($0["time"].string ?? "") >= cutoff && $0["ok"].bool == true }
+        }
+        let confirmed = rows.map { ($0["service_ms"].int ?? 0) + ($0["player_ms"].int ?? 0) }
+        let audio = rows.filter { $0["signal"].string == "audio" }
+        let progress = rows.filter { $0["signal"].string == "progress" }
+        return ["Auftrag bis Bestätigung   " + middle(confirmed), "Vorbereitung im Player   " + middle(rows.compactMap { $0["prepare_ms"].int }),
+                "Erstes Audiosignal im Player   " + middle(audio.compactMap { $0["first_signal_ms"].int }),
+                "Nur Positionsfortschritt   " + middle(progress.compactMap { $0["first_signal_ms"].int }),
+                "Stabilitätsprüfung   " + middle(rows.compactMap { $0["verify_ms"].int })]
     }
 }

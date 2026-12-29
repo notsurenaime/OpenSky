@@ -13,6 +13,7 @@ public actor Notes {
         guard all.count < 60 else { throw SkyError(L("Mehr als 60 Notizen merke ich mir nicht. Lösch zuerst welche.", "I keep at most 60 notes. Remove some first.")) }
         if !all.contains(s) { all.append(s); save() }
     }
+    public func forget(_ value: String) { if let i = all.firstIndex(of:value) { remove(i) } }
     public func remove(_ i: Int) { if all.indices.contains(i) { all.remove(at: i); save() } }
     private func save() { if let url, let d = try? JSONEncoder().encode(all) { try? Paths.write(d, to: url) } }
 }

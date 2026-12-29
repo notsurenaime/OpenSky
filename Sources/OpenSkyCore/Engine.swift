@@ -6,6 +6,8 @@ public final class Engine: Sendable {
     public let connections: Connections
     public let home = HomeAssistant()
     public let timers = Timers()
+    public let workspace = WorkspaceIndex()
+    public let jobs: JobQueue
     public let notes = Notes()
     public let meter = Meter()
     public let plans = PlanCache()
@@ -51,8 +53,9 @@ public final class Engine: Sendable {
         let p = Players(c)
         players = p
         model = ChatClient(key: { key.get() })
+        jobs = JobQueue(model:override ?? model,tools:[search,ReadPage(search)],meter:meter,location:Settings.current.saveJobs ? JobQueue.path : nil)
         let tools: [any Tool] = [HomeTool(h), MusicTool(c), VideoTool(c), MacTool(apps), SystemTool(), screen, PictureTool(), search, ReadPage(search),
-                                 TimerTool(timers), CalendarTool(), NotesTool(n), FindTools(c), UseTool(c)] + extra
+                                 TimerTool(timers), CalendarTool(), NotesTool(n), WorkspaceTool(index:workspace), JobsTool(queue:jobs), LifeTool(), FindTools(c), UseTool(c)] + extra
         assistant = Assistant(model: override ?? model, tools: tools, plans: plans, meter: meter) {
             var stable: [String] = [], live: [String] = []
             let s = Settings.current
@@ -73,6 +76,7 @@ public final class Engine: Sendable {
 
     public func start() async {
         let s = Settings.current
+        Task(priority:.utility) { await workspace.refresh(); await workspace.warmFiles() }
         await connections.configure(s.servers)
         if !s.homeAssistantURL.isEmpty { await home.start(s.homeAssistantURL) }
         Task { await prime() }
@@ -86,5 +90,5 @@ public final class Engine: Sendable {
     }
     public func keyChanged() { key.forget() }
     public var hasKey: Bool { key.get() != nil }
-    public func stop() async { await connections.shutdown(); await home.stop(); Trace.flush() }
+    public func stop() async { await jobs.stop(); await connections.shutdown(); await home.stop(); Trace.flush() }
 }

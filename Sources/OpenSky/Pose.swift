@@ -25,6 +25,12 @@ import SwiftUI
         let sky = LinearGradient(colors: dark ? [Color(red: 0.05, green: 0.08, blue: 0.2), Color(red: 0.15, green: 0.2, blue: 0.38)] : [Color(red: 0.62, green: 0.8, blue: 0.98), Color(red: 0.93, green: 0.92, blue: 0.95)], startPoint: .top, endPoint: .bottom)
         func capsule(_ n: String) async { await picture(ZStack { sky; CapsuleView(session: s, flat: true) }, NSSize(width: 440, height: 170), n) }
         Task { @MainActor in
+            if a.contains("workspace") {
+                for index in 0..<4 {
+                    await picture(WorkspaceView(engine:d.engine,signals:d.signals,front:FrontApp(name:"Finder"),page:index),NSSize(width:800,height:540),"workspace-\(index)",wait:320)
+                }
+                exit(0)
+            }
             s.pose(.idle); await capsule("1-idle")
             s.pose(.listening, heard: L("Mach das Wohnzimmer gemütlich und spiel", "Make the living room cosy and play")); await capsule("2-listening")
             s.pose(.thinking, heard: L("Mach das Wohnzimmer gemütlich und spiel leise Jazz", "Make the living room cosy and play soft jazz")); await capsule("3-thinking")

@@ -61,3 +61,66 @@ open -n -W dist/OpenSky.app --args --check /tmp/check.txt            # clicks an
 ```
 
 `OPENSKY_HOME` moves settings, plans and logs to another folder.
+
+## Playback confirmation and desktop actions
+
+A NotchMusic command may return a playback receipt. The fast path requires
+Pear, a nonempty track ID, an unpaused output and evidence from audio or
+progress. OpenSky rejects stale, stopped and contradictory receipts. Other
+players use status reads with increasing intervals and the expected ID when
+available. No command is resent by the verification loop. The music_start
+event measures service time separately from extra verification time. An
+inline confirmation can include renderer startup in service_ms. Neither
+duration measures time to the first audible sample.
+
+Desktop calls that share focus (mac, settings, picture, screen) run in
+order. Other independent services may run concurrently. A failed operation
+blocks later operations in the same desktop batch. Before acting, OpenSky
+rechecks the window, page, target identity, focus and protected controls.
+AX identifiers stay local. OCR is read again for an OCR target. A failed
+wait cannot authorize subsequent steps. A missing window after an action
+leaves the result unconfirmed. This can also happen for intentional closes.
+
+The screen event contains verification time and read count. Slow or
+incomplete accessibility reads emit ax_scan with timing, node count and
+completeness, without labels or field contents. The native --check command
+uses a separate frontmost test window and temporarily moves the pointer.
+Run checks one at a time and isolate them from real activity logs with
+OPENSKY_HOME. Compare multiple runs of the same scenarios on the same Mac.
+
+### Workspace in 0.2.0
+
+The menu and Control-Option-Shift-Space open the same native window. Command-1
+through Command-4 switch views. The voice hotkey has its own Carbon event ID.
+Use the workspace pose option to render all four views offscreen in an isolated
+OPENSKY_HOME. A real user's project names can appear in the search view.
+
+- WorkspaceIndex holds names and URLs in memory. A small project, app and settings
+  index loads first. A bounded breadth-first scan of Code, Projects and Developer
+  builds an inverted index of adjacent UTF-8 bytes. The rarest pair narrows the
+  candidates before full substring verification. Spotlight supplements these
+  results after the user stops typing. Each query owns its cancellable task.
+- Project inspection resolves one known directory and runs status, log, diff
+  statistics and a bounded read of existing log tails concurrently. No build is
+  executed. A local report can be transferred to a draft for deliberate submission.
+  FocusContext reads AX attributes of the original application. Selection requires
+  a dedicated tool call. Sending workspace information to the model is gated.
+- Assistant merges identical independent reads within a batch. Web search may
+  retry once after a transport failure. Rechecking the monthly meter before each
+  request limits overshoot. Already in-flight calls can still incur charges.
+- JobQueue holds two independent read-only conversations and up to ten active
+  jobs. They have no general device tools, notes, desktop state or nested jobs.
+  Web tools require the web flag. Streams report changes to the UI. The optional
+  private archive stores at most 40 entries. Interrupted work is never replayed
+  automatically. Jobs are cancelled at shutdown.
+- LifeLog uses the existing Codex HTTPS endpoint and in-memory headers on demand.
+  Only time_usage with grouped minutes and a 1–31 day Berlin range is exposed.
+  Notes are managed separately. Signals uses opt-in local notifications for
+  jobs, cost thresholds and upcoming events. Calendar titles stay out of alerts.
+- Report.streaming reads production timing logs only. Player-side first signal,
+  playback position and verification are distinct from acoustic output. Timers
+  exclude voice recognition and model planning.
+
+Run the optional integration tests only with a separate OPENSKY_HOME and
+SKY_WORKSPACE_SMOKE=1. They inspect this checkout and request grouped Lifelog
+minutes using the local Codex connection. The default tests use fixtures.

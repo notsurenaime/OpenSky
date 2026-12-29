@@ -12,21 +12,27 @@ import Carbon.HIToolbox
         get { UserDefaults.standard.data(forKey: "hotkey").flatMap { try? JSONDecoder().decode(Combo.self, from: $0) } ?? .standard }
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "hotkey") }
     }
+    let id: UInt32
+    init(id: UInt32 = 1) { self.id = id }
+    static let work = Combo(key: UInt32(kVK_Space), mods: UInt32(controlKey | optionKey | shiftKey), label: "⌃⌥⇧ Space")
     var onPress: () -> Void = {}, onRelease: () -> Void = {}
     private var ref: EventHotKeyRef?, handler: EventHandlerRef?
     /// Returns false when another app already owns the shortcut.
-    @discardableResult func register() -> Bool {
+    @discardableResult func register(_ override: Combo? = nil) -> Bool {
         if let ref { UnregisterEventHotKey(ref); self.ref = nil }
         if handler == nil {
             var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)), EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
             InstallEventHandler(GetApplicationEventTarget(), { _, e, me in
                 let down = GetEventKind(e) == UInt32(kEventHotKeyPressed), h = Unmanaged<Hotkey>.fromOpaque(me!).takeUnretainedValue()
+                var key = EventHotKeyID()
+                guard GetEventParameter(e,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key) == noErr,
+                      key.signature == 0x534B5920, MainActor.assumeIsolated({ h.id == key.id }) else { return OSStatus(eventNotHandledErr) }
                 MainActor.assumeIsolated { down ? h.onPress() : h.onRelease() }
                 return noErr
             }, 2, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
-        let c = Self.combo
-        return RegisterEventHotKey(c.key, c.mods, EventHotKeyID(signature: 0x534B5920, id: 1), GetApplicationEventTarget(), 0, &ref) == noErr
+        let c = override ?? Self.combo
+        return RegisterEventHotKey(c.key, c.mods, EventHotKeyID(signature: 0x534B5920, id: id), GetApplicationEventTarget(), 0, &ref) == noErr
     }
     static func combo(from e: NSEvent) -> Combo? {
         let f = e.modifierFlags.intersection([.command, .option, .control, .shift])

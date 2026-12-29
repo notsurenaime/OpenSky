@@ -60,6 +60,9 @@ extension ScreenTool {
     }
     /// Presses one of them, with the same checks as every other click.
     public func pick(_ n: UINode, _ x: ToolContext) async throws -> Reply {
+        guard let (_, state) = await memory.last, state.node(n.id) == n else {
+            return Reply(.answer, L("Die Nummern haben sich geändert. Bitte neu anzeigen.", "The numbers changed. Show them again."))
+        }
         let r = try await run(["action": "act", "steps": [["do": "press", "id": .int(n.id)]], "last": true], x)
         let name = n.label.isEmpty ? L("Feld", "Field") : n.label.clipped(60)
         if r.final { return Reply(.done, name) }

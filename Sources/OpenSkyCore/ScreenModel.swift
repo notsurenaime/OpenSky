@@ -11,6 +11,9 @@ public struct UINode: Sendable, Hashable {
     public var frame: CGRect
     public var actions: Set<String>
     public var enabled = true, focused = false, secure = false, selected = false
+    // Never sent to the model. Distinguishes controls with identical visible labels.
+    var identifier = ""
+    var confidence: Float = 1
     public var page = false
     public init(id: Int, role: String, label: String, value: String = "", frame: CGRect = .zero, actions: Set<String> = [], enabled: Bool = true,
                 focused: Bool = false, secure: Bool = false, selected: Bool = false, page: Bool = false) {
@@ -27,20 +30,29 @@ public struct UISnapshot: Sendable, Equatable {
     public var app: String, window: String, url: String
     public var nodes: [UINode]
     /// Which window this is. Titles change, this does not. 0 means unknown.
+    var partial = false
     public var place = 0
     public init(app: String, window: String = "", url: String = "", nodes: [UINode], place: Int = 0) { self.app = app; self.window = window; self.url = url; self.nodes = nodes; self.place = place }
 
     public func node(_ id: Int) -> UINode? { nodes.first { $0.id == id } }
-    var signature: Int {
+    var signature: Int { signature(near: nil, controlsOnly: false) }
+
+    // A ticker elsewhere must not restart settling after every read.
+    func signature(near target: UINode?, controlsOnly: Bool) -> Int {
         var h = Hasher()
-        h.combine(window); h.combine(url)
-        for n in nodes { h.combine(n.role); h.combine(n.label); h.combine(n.value); h.combine(n.selected); h.combine(n.enabled) }
+        h.combine(place); h.combine(window); h.combine(url); h.combine(partial)
+        let area = target?.frame.insetBy(dx: -160, dy: -160)
+        for n in nodes where !controlsOnly || n.interactive || area?.intersects(n.frame) == true {
+            h.combine(n.role); h.combine(n.label); h.combine(n.value)
+            h.combine(n.selected); h.combine(n.enabled); h.combine(n.focused)
+        }
         return h.finalize()
     }
 
     /// Text form for the planner. Page content comes first because that is what people talk about.
     public func render(limit: Int = 7000, texts: Bool = true) -> String {
         var lines = ["APP \(app)" + (window.isEmpty ? "" : " · WINDOW \(window.clipped(120))") + (url.isEmpty ? "" : " · URL \(url.clipped(160))")]
+        if partial { lines.append("Partial view. Missing controls may still exist.") }
         var used = lines[0].count
         let web = nodes.contains { $0.page }
         for group in web ? [true, false] : [false] {
@@ -68,8 +80,12 @@ public struct UISnapshot: Sendable, Equatable {
 
     /// Finds the same control again in a fresh snapshot. Anything ambiguous is refused.
     func same(as old: UINode) -> UINode? {
-        let hits = nodes.filter { $0.role == old.role && $0.label == old.label && $0.page == old.page }
-        if hits.count == 1 { return hits[0] }
+        let hits = nodes.filter {
+            $0.role == old.role && $0.label == old.label && $0.page == old.page &&
+            $0.secure == old.secure && (old.identifier.isEmpty || $0.identifier == old.identifier)
+        }
+        // OCR labels and anonymous fields lack a stable identity.
+        if hits.count == 1, old.role != "seen", !old.identifier.isEmpty || !old.label.isEmpty { return hits[0] }
         let near = hits.filter { abs($0.center.x - old.center.x) < 4 && abs($0.center.y - old.center.y) < 4 }
         return near.count == 1 ? near[0] : nil
     }
@@ -87,8 +103,8 @@ public struct MenuCommand: Sendable, Equatable {
         let p = wanted.split(whereSeparator: { ">→▸".contains($0) }).map { plain(String($0)) }.filter { !$0.isEmpty }
         guard let last = p.last else { throw SkyError("menu needs a path such as File > New", .invalid) }
         let exact = all.filter { $0.path.map(plain) == p }
-        if let e = exact.first { return e }
-        let named = all.filter { plain($0.title) == last && (p.count < 2 || $0.path.map(plain).contains(p[p.count - 2])) }
+        if exact.count == 1 { return exact[0] }
+        let named = all.filter { plain($0.title) == last && Array($0.path.map(plain).suffix(p.count)) == p }
         if named.count == 1 { return named[0] }
         let words = (wanted.split(whereSeparator: { ">→▸".contains($0) }).last.map(String.init) ?? "").words.map(\.folded).filter { $0.count > 3 }
         let near = named.isEmpty ? all.filter { c in words.contains { plain(c.path.joined(separator: " ")).contains($0) } } : named

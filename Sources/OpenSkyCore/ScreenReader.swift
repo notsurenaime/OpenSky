@@ -8,6 +8,10 @@ struct Element: @unchecked Sendable { let ax: AXUIElement }
 /// Reads and operates the frontmost window through the accessibility API. No screenshots, no helper processes.
 public actor ScreenReader {
     private var refs: [Int: Element] = [:]
+    // AX messaging timeouts apply to individual elements, not the whole tree.
+    private func bounded(_ e: AXUIElement, _ seconds: Float = 0.18) {
+        AXUIElementSetMessagingTimeout(e, seconds)
+    }
     private var prepared: Set<pid_t> = []
     private var windows: [(AXUIElement, Int)] = [], counted = 0
     private var commands: [[String]: Element] = [:]
@@ -15,6 +19,8 @@ public actor ScreenReader {
     public static var trusted: Bool { AXIsProcessTrusted() }
 
     private func attribute<T>(_ e: AXUIElement, _ name: String) -> T? {
+        guard !Task.isCancelled else { return nil }
+        bounded(e)
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v as? T : nil
     }
@@ -36,7 +42,7 @@ public actor ScreenReader {
         return focusedWindow(root).map(number) ?? 0
     }
     private static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute,
-                                kAXSizeAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXChildrenAttribute, kAXSelectedAttribute, "AXPlaceholderValue", kAXHelpAttribute, "AXVisibleChildren", kAXTitleUIElementAttribute] as [String]
+                                kAXSizeAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXChildrenAttribute, kAXSelectedAttribute, "AXPlaceholderValue", kAXHelpAttribute, "AXVisibleChildren", kAXTitleUIElementAttribute, kAXIdentifierAttribute] as [String]
 
     static func role(_ r: String, _ sub: String) -> String? {
         switch r {
@@ -63,8 +69,10 @@ public actor ScreenReader {
         guard Self.trusted else {
             throw SkyError(L("Erlaube OpenSky die Bedienungshilfen unter Datenschutz & Sicherheit, damit es Fenster sehen und bedienen kann.", "Allow OpenSky under Privacy & Security → Accessibility so it can see and operate windows."), .auth)
         }
+        try Task.checkCancellation()
+        let clock = Stopwatch()
         let root = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(root, 0.6)
+        bounded(root)
         if prepared.insert(pid).inserted {
             // Chromium and Electron build their tree only when asked.
             AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -77,12 +85,15 @@ public actor ScreenReader {
         let title: String = attribute(window, kAXTitleAttribute) ?? ""
         var bounds = CGRect.zero
         if let p: AnyObject = attribute(window, kAXPositionAttribute), let s: AnyObject = attribute(window, kAXSizeAttribute) { bounds = Self.rect(p, s) }
-        let deadline = Date().addingTimeInterval(1.4)
+        let deadline = ContinuousClock.now + .milliseconds(850)
+        var incomplete = false
         var stack: [(AXUIElement, Bool, CGRect, Int)] = [(window, false, bounds, 0)], visited = 0
-        while let (e, page, clip, depth) = stack.popLast(), visited < 3500, nodes.count < 700, Date() < deadline {
+        while visited < 3500, nodes.count < 700, ContinuousClock.now < deadline, let (e, page, clip, depth) = stack.popLast() {
+            try Task.checkCancellation()
             visited += 1
+            bounded(e)
             var raw: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(e, Self.names as CFArray, AXCopyMultipleAttributeOptions(), &raw) == .success, let v = raw as? [AnyObject], v.count == Self.names.count else { continue }
+            guard AXUIElementCopyMultipleAttributeValues(e, Self.names as CFArray, AXCopyMultipleAttributeOptions(), &raw) == .success, let v = raw as? [AnyObject], v.count == Self.names.count else { incomplete = true; continue }
             func str(_ i: Int) -> String { ((v[i] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
             let r = str(0), sub = str(1), frame = Self.rect(v[5], v[6])
             var area = clip
@@ -106,9 +117,9 @@ public actor ScreenReader {
                 }
                 if label.isEmpty { label = [str(11), str(12)].first { !$0.isEmpty } ?? "" }
                 if label.isEmpty, !isField, !secure { label = text }
-                if label.isEmpty, ["button", "link", "row", "menuitem", "tab", "radio", "heading"].contains(role) { label = innerText(e, 0) }
+                if label.isEmpty, ["button", "link", "row", "menuitem", "tab", "radio", "heading"].contains(role) { label = innerText(e, 0, deadline) }
                 var acts: Set<String> = []
-                if !["text", "heading", "image"].contains(role) || inPage {
+                if !["text", "heading"].contains(role), role != "image" || inPage {
                     var n: CFArray?
                     if AXUIElementCopyActionNames(e, &n) == .success, let n = n as? [String] {
                         if n.contains(kAXPressAction) { acts.insert("press") }
@@ -124,6 +135,7 @@ public actor ScreenReader {
                                         value: secure ? "" : isField ? text : role == "slider" ? number.map { Self.amount($0) + self.range(e) } ?? "" : role == "menu" ? text : "", frame: frame, actions: acts,
                                         enabled: (v[7] as? Bool) ?? true, focused: (v[8] as? Bool) ?? false, secure: secure,
                                         selected: toggles ? (number ?? 0) > 0 : (v[10] as? Bool) ?? false, page: inPage))
+                    nodes[nodes.count - 1].identifier = str(15)
                     refs[next] = Element(ax: e)
                     next += 1
                     leaf = ["button", "link", "text", "menu", "tab", "checkbox", "radio", "switch"].contains(role) && !(role == "link" && label.isEmpty)
@@ -131,16 +143,27 @@ public actor ScreenReader {
             }
             if leaf && !["AXPopUpButton", "AXMenuButton"].contains(r) || depth > 60 { continue }
             let kids = (v[13] as? [AXUIElement]).flatMap { $0.isEmpty ? nil : $0 } ?? (v[9] as? [AXUIElement]) ?? []
+            if kids.count > 400 { incomplete = true }
             for k in kids.prefix(400).reversed() { stack.append((k, inPage, area, depth + 1)) }
         }
-        return UISnapshot(app: app, window: title, url: url, nodes: nodes, place: number(window))
+        try Task.checkCancellation()
+        var result = UISnapshot(app: app, window: title, url: url, nodes: nodes, place: number(window))
+        result.partial = incomplete || !stack.isEmpty
+        if result.partial || clock.ms >= 200 {
+            Trace.event("ax_scan", ["ms": .int(clock.ms), "visited": .int(visited), "partial": .bool(result.partial)])
+        }
+        return result
     }
-    private func innerText(_ e: AXUIElement, _ depth: Int) -> String {
-        guard depth < 5, let kids: [AXUIElement] = attribute(e, kAXChildrenAttribute) else { return "" }
+    private func innerText(_ e: AXUIElement, _ depth: Int, _ deadline: ContinuousClock.Instant) -> String {
+        guard depth < 5, ContinuousClock.now < deadline, let kids: [AXUIElement] = attribute(e, kAXChildrenAttribute) else { return "" }
         var parts: [String] = []
         for k in kids.prefix(8) {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { break }
+            // Never use editable/secure field contents as a parent label.
+            let role: String = attribute(k, kAXRoleAttribute) ?? ""
+            if ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { continue }
             let t: String = attribute(k, kAXValueAttribute) ?? attribute(k, kAXTitleAttribute) ?? attribute(k, kAXDescriptionAttribute) ?? ""
-            let s = t.isEmpty ? innerText(k, depth + 1) : t
+            let s = t.isEmpty ? innerText(k, depth + 1, deadline) : t
             if !s.isEmpty { parts.append(s) }
             if parts.joined().count > 140 { break }
         }
@@ -175,6 +198,7 @@ public actor ScreenReader {
             guard out.count < 500, path.count < 4, Date() < deadline else { return }
             for menu in (attribute(e, kAXChildrenAttribute) as [AXUIElement]?) ?? [] {
                 for item in ((attribute(menu, kAXChildrenAttribute) as [AXUIElement]?) ?? []).prefix(60) {
+                    guard Date() < deadline, !Task.isCancelled, out.count < 500 else { return }
                     guard let t: String = attribute(item, kAXTitleAttribute), !t.isEmpty else { continue }
                     let p = path + [t], kids: [AXUIElement] = attribute(item, kAXChildrenAttribute) ?? []
                     if kids.isEmpty {
@@ -192,9 +216,9 @@ public actor ScreenReader {
     // MARK: Acting
 
     func contextMenu(_ id: Int) -> Bool { refs[id].map { [.success, .cannotComplete].contains(AXUIElementPerformAction($0.ax, kAXShowMenuAction as CFString)) } ?? false }
-    func open(_ id: Int) -> Bool { refs[id].map { AXUIElementPerformAction($0.ax, "AXOpen" as CFString) == .success } ?? false }
+    func open(_ id: Int) -> Bool { refs[id].map { [.success, .cannotComplete].contains(AXUIElementPerformAction($0.ax, "AXOpen" as CFString)) } ?? false }
     func slide(_ id: Int, _ v: Double) -> Bool {
-        guard let e = refs[id]?.ax else { return false }
+        guard let e = refs[id]?.ax, v.isFinite, abs(v) < 1e15 else { return false }
         // Integer and decimal sliders both exist, the number type has to fit.
         let old: NSNumber? = attribute(e, kAXValueAttribute)
         let n: NSNumber = old.map { CFNumberIsFloatType($0) } == false ? NSNumber(value: Int(v.rounded())) : NSNumber(value: v)
@@ -218,8 +242,15 @@ public actor ScreenReader {
     /// Is this app really on top at that point? Something else may cover the control.
     func reaches(_ p: CGPoint, pid: pid_t) -> Bool {
         var hit: AXUIElement?, owner: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit, AXUIElementGetPid(hit, &owner) == .success else { return true }
+        let system = AXUIElementCreateSystemWide()
+        bounded(system)
+        guard !Task.isCancelled, AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &owner) == .success else { return false }
         return owner == pid
+    }
+    func holds(_ id: Int, _ text: String) -> Bool {
+        guard let e = refs[id]?.ax else { return false }
+        return (attribute(e, kAXValueAttribute) as String?) == text
     }
     func setValue(_ id: Int, _ text: String) -> Bool {
         guard let e = refs[id]?.ax else { return false }

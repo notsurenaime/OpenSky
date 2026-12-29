@@ -63,6 +63,7 @@ public actor Meter {
     }
     static func key() -> String { let c = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date()); return "\(c.year!)-\(c.month!)" }
     private func roll() { if month.month != Self.key() { month = Month(month: Self.key()) } }
+    public func current() -> Month { roll(); return month }
     public func add(_ u: Usage) { roll(); month.requests += 1; month.usage = month.usage + u; save() }
     public func addCachedPlan() { roll(); month.cached += 1; save() }
     public func check(limit: Double) throws {
