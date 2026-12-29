@@ -16,7 +16,13 @@ actor OnDevice {
         guard SystemLanguageModel.default.availability == .available else { return nil }
         let s = ready.removeValue(forKey: rules) ?? LanguageModelSession(instructions: rules)
         defer { prepare(rules) }
-        guard let r = try? await s.respond(to: prompt, options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 3)) else { return nil }
+        // Xcode 27 renamed the parameter. Xcode 26 only knows the old name.
+        #if compiler(>=6.4)
+        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 3)
+        #else
+        let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 3)
+        #endif
+        guard let r = try? await s.respond(to: prompt, options: options) else { return nil }
         let w = r.content.lowercased()
         return w.contains("ja") || w.contains("yes") ? true : w.contains("nein") || w.contains("no") ? false : nil
     }
