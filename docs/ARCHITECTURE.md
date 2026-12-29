@@ -9,6 +9,27 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 - **`OpenSky`** is the app: logo, capsule, pointer, settings.
 - **`opensky-cli`** uses the same engine: `ask`, `connections`, `eval`, `hear`, `voices`.
 
+## Folders
+
+| `Sources/OpenSkyCore` | |
+|---|---|
+| `Assistant` | Planner, engine, model client, plan cache, background jobs |
+| `Voice` | Recognition and turn taking |
+| `Screen` | Reading windows, acting in them, checking the effect |
+| `Home` | Home Assistant |
+| `Connections` | MCP servers and import |
+| `Tools` | Mac, media, web, pictures, calendar, timers, notes |
+| `Workspace` | Project and file search |
+| `Support` | Settings, secrets, JSON, logs |
+
+| `Sources/OpenSky` | |
+|---|---|
+| `Capsule` | Logo, capsule and session state |
+| `Voice` | Microphone and spoken replies |
+| `Control` | Pointer, numbers, control check |
+| `Windows` | Settings and workspace |
+| `Support` | Hotkeys, notifications, pictures for the README |
+
 ## Decisions
 
 **Turn taking is logic, not a timer.** `TurnTaker` gets words and silence and decides. Unfinished sentences wait, finished ones do not. It checks that the recogniser has covered all speech before it commits.
@@ -29,7 +50,7 @@ microphone → Ear → TurnTaker → Session → Assistant → tools
 
 **Home Assistant is mirrored.** One WebSocket keeps all states current. After a change OpenSky waits for the device to report the new state.
 
-**Nothing is drawn without a reason.** The logo is a glass lens that a small Metal shader draws ([Lens.swift](../Sources/OpenSky/Lens.swift)). Frames are drawn only while someone talks, a task runs or the lens is still settling. At rest the last frame stands and the app sleeps. Silence is not sent to the recogniser while nobody talks to OpenSky.
+**Nothing is drawn without a reason.** The logo is a glass lens that a small Metal shader draws ([Lens.swift](../Sources/OpenSky/Capsule/Lens.swift)). Frames are drawn only while someone talks, a task runs or the lens is still settling. At rest the last frame stands and the app sleeps. Silence is not sent to the recogniser while nobody talks to OpenSky.
 
 **Opening is not finishing.** An opened app or page ends a request only if opening was the request. A failed step on this Mac goes back to the planner, which takes another way. Refusals, lost connections and a person who takes over still stop the job, as do 80 steps, 15 minutes or six failures in a row.
 

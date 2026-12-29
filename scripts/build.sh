@@ -2,7 +2,7 @@
 # Builds dist/OpenSky.app. Set SIGN_IDENTITY to a certificate name to keep permissions across updates.
 set -euo pipefail
 cd "${0:A:h}/.."
-version=$(sed -n 's/.*version = "\(.*\)".*/\1/p' Sources/OpenSkyCore/*.swift | head -1)
+version=$(sed -n 's/.*version = "\(.*\)".*/\1/p' Sources/OpenSkyCore/OpenSky.swift)
 swift build -c release --product OpenSky
 app=dist/OpenSky.app
 mkdir -p dist; [[ -e $app ]] && mv "$app" "$(mktemp -d)/"

@@ -1,8 +1,19 @@
-<p align="center"><img src="docs/images/icon.png" width="128" alt=""></p>
-<h1 align="center">OpenSky</h1>
-<p align="center">Ein schneller, ruhiger Sprachassistent für den Mac. Er steuert Zuhause, Musik, Video, Apps und Web.<br>Freie Software unter der AGPL. <a href="README.md">English</a></p>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png"><img src="docs/images/banner.png" alt="OpenSky, a fast, quiet voice assistant for the Mac"></picture></h1>
+
+<p align="center">
+<a href="https://github.com/notsurenaime/OpenSky/actions/workflows/test.yml"><img src="https://github.com/notsurenaime/OpenSky/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
+<img src="https://img.shields.io/badge/macOS-26%2B-1f6feb" alt="macOS 26 or later">
+<img src="https://img.shields.io/badge/Swift-6.2-f05138" alt="Swift 6.2">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-3a7d44" alt="License: AGPL 3.0 or later"></a>
+</p>
+
+<p align="center"><a href="#installieren">Installieren</a> · <a href="docs/PRIVACY.md">Datenschutz</a> · <a href="docs/ARCHITECTURE.md">Architektur</a> · <a href="CHANGELOG.md">Änderungen</a> · <a href="README.md">English</a></p>
+
+OpenSky steuert Zuhause, Musik, Video, Apps und Web per Sprache. Es ist freie Software.
 
 Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky plant schon, während du sprichst, erledigt beides und zieht sich wieder zurück.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/states-dark.png"><img src="docs/images/states.png" alt="OpenSky beim Zuhören, Planen, Erledigen, Antworten, Nachfragen und bei einem Fehler"></picture>
 
 ## Was es kann
 
@@ -13,6 +24,8 @@ Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky 
 | **Web** | Sucht über deine eigene SearXNG-Instanz, liest Seiten und nennt die Quellen. |
 | **Apps** | Drückt Tasten und füllt Felder über die Bedienungshilfen, mit eigenem Zeiger, und prüft am Element selbst, ob es geklappt hat. Braucht ein Klick die Maus, kommt sie sofort zurück. „Zeig Nummern“, dann „Klick 7“ hilft bei allem, was schwer zu benennen ist. Lange Aufträge laufen, bis das Ziel auf dem Bildschirm zu sehen ist: über Menüs, mit Warten auf Seiten und auf einem anderen Weg, wenn ein Schritt scheitert. |
 | **Mac** | Bluetooth, WLAN, Dunkelmodus, Night Shift, Helligkeit und gekoppelte Kopfhörer direkt, jede Seite der Systemeinstellungen, Apps, Fenster, Lautstärke, Zwischenablage, Timer, Kalender, Erinnerungen, Notizen. |
+| **Bilder** | „Was siehst du?“, „Was ist auf dem Bild?“: schaut sich das vordere Fenster, den Bildschirm, ein kopiertes Bild oder eine Datei an. „Mach ein Bildschirmfoto“ geht auch. |
+| **Arbeitsbereich** | Ein Fenster für Suche, Analysen im Hintergrund, Notizen und Aktivität (⌃⌥⇧Leertaste). |
 | **Alles andere** | Jeder MCP-Dienst, den du verbindest. |
 
 ## Gespräch
@@ -28,7 +41,7 @@ Sag „OpenSky, mach das Wohnzimmer gemütlich und spiel leise Jazz“. OpenSky 
 Du brauchst macOS 26 oder neuer auf Apple-Chips, Xcode 26 oder neuer und einen [OpenRouter](https://openrouter.ai)-Schlüssel.
 
 ```sh
-git clone <dieses Repository>
+git clone https://github.com/notsurenaime/OpenSky.git
 cd OpenSky
 zsh scripts/build.sh
 cp -R dist/OpenSky.app /Applications/

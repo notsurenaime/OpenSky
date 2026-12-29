@@ -1,0 +1,31 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out keys, private host names and personal content.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: I said “…”. OpenSky did …, but I expected …
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+  - type: input
+    id: version
+    attributes:
+      label: OpenSky and macOS version
+      placeholder: OpenSky 0.2.0, macOS 27.2
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Event log
+      description: Lines around that time from `~/Library/Logs/OpenSky/events.jsonl`. This file holds timings and error types, no words.
+      render: json

@@ -16,6 +16,8 @@
 | Event log (`~/Library/Logs/OpenSky/events.jsonl`) | On this Mac. Timings, loudness, counts and error types, no words. |
 | Test mode | Only when you start it (“start test mode” or the menu). For one hour the conversation log runs as well, including sentences in the follow-up window that turn out not to be meant for OpenSky. Ends by itself. |
 | Conversation log | Off by default. On this Mac when you switch it on. |
+| Background jobs | Request and result stay in memory. With “save jobs” on, the last 40 are kept on this Mac. The request goes to the language model, web research only if you allow it. |
+| Screen time from Lifelog | Off by default. Read from your own Lifelog server as minutes per group. Goes to the language model only after your yes. |
 | Learned plans and notes (`~/Library/Application Support/OpenSky`) | On this Mac. Clear them in Settings. |
 
 With OpenRouter, OpenSky asks for providers that do not collect data (`data_collection: deny`). There is no telemetry and no account.
